@@ -27,6 +27,13 @@ def same(a, b):
     return os.path.exists(a) and os.path.exists(b) and open(a, 'rb').read() == open(b, 'rb').read()
 
 
+def blank(tga):
+    """True if the image is fully transparent (shows nothing as a minimap)."""
+    from PIL import Image
+    im = Image.open(tga)
+    return im.mode in ('RGBA', 'LA') and im.getchannel('A').getextrema()[1] == 0
+
+
 def _block_share(a, b):
     """Share of 16-byte DXT5 blocks that differ between two textures of the same size."""
     x, y = open(a, 'rb').read(), open(b, 'rb').read()
@@ -46,6 +53,23 @@ def port_pack(pack, src, dst, out_name=None, log=print):
         raise ValueError('no existe el regionpack %s en %s' % (pack, gamepaths.GAMES[src]['short']))
     if os.path.exists(out):
         raise ValueError('ya existe %s (no se sobrescribe)' % out)
+    # built in a side folder and renamed at the end: a failed port (out of memory in WorldTGW) left a half pack that
+    # blocked the next try
+    tmp = out + '.parcial'
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        res = _port(sp, sw, dw, tmp, src, dst, log)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    os.rename(tmp, out)
+    res['regionpack'] = out
+    log('creado %s' % out)
+    return res
+
+
+def _port(sp, sw, dw, out, src, dst, log):
+    pack = os.path.basename(sp)
     orig = os.path.join(gamepaths.map_backup(src), 'OperationalTerrain')
     ot = lambda d: os.path.join(d, 'art', 'OperationalTerrain')
     vanilla = lambda n: os.path.join(orig, n) if os.path.exists(os.path.join(orig, n)) else os.path.join(ot(sw), n)
@@ -62,8 +86,11 @@ def port_pack(pack, src, dst, out_name=None, log=print):
         if os.path.exists(os.path.join(sp, f)):
             shutil.copy2(os.path.join(sp, f), os.path.join(out, f))
     mm = os.path.join('art', 'MiniMap.tga')
-    if os.path.exists(os.path.join(sp, mm)) and not same(os.path.join(sp, mm), os.path.join(sw, mm)):
-        shutil.copy2(os.path.join(sp, mm), os.path.join(out, mm))     # the pack's own minimap (same format in both games)
+    # a fully transparent one (MH1 WorldMoreRegions ships it) is an empty minimap: the target World's is kept instead
+    if os.path.exists(os.path.join(sp, mm)) and not same(os.path.join(sp, mm), os.path.join(sw, mm)) and not blank(os.path.join(sp, mm)):
+        # the pack's own minimap. shortcut: copied in MH1's format (colour + alpha 84/142) although Gold's World one is a white
+        # land mask (alpha 0/255) at another extent; convert it if the game shows these minimaps wrong (not checked in game)
+        shutil.copy2(os.path.join(sp, mm), os.path.join(out, mm))
     # a texture that is the pack's own background (almost every block differs from vanilla) is copied as is: the colour
     # model of port_tiles is for retouches painted on the vanilla terrain (and with a whole new world it runs out of memory)
     own = [n for n in changed if _block_share(os.path.join(ot(sp), n), vanilla(n)) > 0.9]
@@ -79,8 +106,8 @@ def port_pack(pack, src, dst, out_name=None, log=print):
                 shutil.copy2(vanilla(n), os.path.join(o, n))
                 shutil.copy2(os.path.join(ot(sp), n), os.path.join(m, n))
             port_tiles.port(o, m, ot(dw), ot(out), log=lambda *a: None)
-    log('creado %s (properties.xml de %s)' % (out, gamepaths.GAMES[dst if use_dst else src]['short']))
-    return {'regionpack': out, 'texturas_trasladadas': len(changed), 'texturas_copiadas': len(own)}
+    log('properties.xml de %s' % gamepaths.GAMES[dst if use_dst else src]['short'])
+    return {'texturas_trasladadas': len(changed), 'texturas_copiadas': len(own)}
 
 
 if __name__ == '__main__':

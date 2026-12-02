@@ -1,36 +1,145 @@
 ---
 name: making-history-modding
-description: Mod Making History 1 (The Calm and The Storm) and Making History Gold - game folders, scenario XML, regions.bin/borders.brd/regions.nts map formats (u_flag), regionpacks and changelogs, events and AI, fixing "Error creating game" load errors, and using the MHEditor region/scenario editor. Use for any Making History / MH Gold modding, scenario, map or event task.
+description: Mod Making History 1 (The Calm and The Storm) and Making History Gold with MHEditor 4.1 - where the games, scenarios and regionpacks live, starting the editor (MHEditor.exe, .bat launchers, python tools/editor_server.py, HTTP API), converting regionpacks and scenarios between MH1 and Gold, importing from MH2/TGW/SWW/HOI4/EU4/Pax Historia, editing regions, events (strPlayer), 3D models, scenario XML, regions.bin/borders.brd/regions.nts map formats (u_flag), and fixing "Error creating game". Use for any Making History / MH Gold modding, scenario, map, event or model task.
 ---
 
-# Making History 1 & Gold modding
+# Making History 1 & Gold modding with MHEditor 4.1
 
-Engine: Muzzy Lane, data-driven XML plus a few little-endian binaries. MH1 and Gold share the folder layout and the
-**World map binaries are byte-identical**; Gold has different engine defs, terrain textures, ScenarioDefaults and 4 extra
-scenarios (Blitzkrieg, Clash of Continents, Rise of the Reich, Southern Star).
+This guide is written for an LLM agent with shell access. Flags are copied from each tool's `argparse`; the commands were
+tested on MHEditor 4.1 (source) against scratch copies (the long map-building scripts only with `--help`). When a step says
+"GUI", a human (or you through the HTTP API, see below) clicks it in the editor.
 
-## Golden rules
-- **Never edit the real game folder while testing.** Copy the scenario/regionpack to a scratch folder and work there.
-  Write to the game only on an explicit Save / Install the user asked for.
-- A scenario's regions must match its regionpack's regions exactly, or the game says *Error creating local game*.
-- When a scenario will not load and the map is fine, read the game log first (`reference/load-errors.md`).
-- Don't "repair" user data unasked; fix the tool that produced the problem.
+**Where this guide is:** in the release zip, the folder `MHEditor\LLM_GUIDE\` (this `SKILL.md` + `reference\*.md`);
+`MHEditor\Making_History_1_and_Gold_Editing_Skill.md` is a copy of this file only, so read the `reference/...` files from
+`LLM_GUIDE\reference\`. In the source repository it is `skill/making-history-modding/`. As a Claude Code skill, copy the
+folder to `~/.claude/skills/making-history-modding/`.
 
-## Game folders
-| What | Path (under the game install) |
+## The games
+| | MH1 | Gold |
+|---|---|---|
+| Full name | Making History: The Calm and The Storm | Making History Gold |
+| Steam app id (launch) | `steam://rungameid/6250` | `steam://rungameid/371190` |
+| Steam folder | `steamapps\common\Making History The Calm and The Storm` | `steamapps\common\Making History Gold` |
+| Key in the tools | `mh1` | `gold` |
+
+Same engine (Muzzy Lane, XML data + a few little-endian binaries) and the same folder layout. The **World map binaries are
+byte-identical**; Gold has other terrain textures (less saturated), other engine defs and ScenarioDefaults, Gold-only units
+(MotorizedInfantry2/3, MechanizedInfantry2/3, EarlyBombers, EarlyCruiser, EarlySubmarine), built-in partisans and 4 extra
+scenarios (Blitzkrieg, Clash of Continents, Rise of the Reich, Southern Star). A scenario or regionpack made for one game
+must be **converted** to run well in the other (`reference/scenario-conversion.md`, `reference/regionpacks.md`).
+Making History II, The Great War (TGW) and The Second World War (SWW) are a different engine: the editor can *import* their
+scenarios, not edit them.
+
+## Where things are
+The tools find each game in this order (`tools/gamepaths.py`): the folder chosen by hand in the editor (saved in
+`<data folder>/editor_juego.json`), env `MH_GAME_MH1` / `MH_GAME_GOLD`, every Steam library (env `MH_STEAM_COMMON`, the
+Steam registry keys, `libraryfolders.vdf`), the game's own registry entries, the Muzzy Lane installer folders
+(`Program Files (x86)\Muzzy Lane Software\...`), and finally the usual folders on every drive. A folder counts only if it
+contains `Modern Europe\system\scenarios`. Print what was found (run from the source root):
+```
+python -c "import sys; sys.path.insert(0, 'tools'); import gamepaths, json; print(json.dumps(gamepaths.info(), indent=1))"
+```
+(or `GET http://localhost:8765/api/game` while the editor runs). Inside a game folder:
+
+| What | Path |
 |---|---|
-| Install | Steam `steamapps\common\<MH1 or Making History Gold>`, or `Program Files (x86)\Muzzy Lane Software\...`; override with env `MH_GAME_MH1` / `MH_GAME_GOLD` |
 | Scenarios | `Modern Europe\system\scenarios\<scenario>\` |
-| Scenario defaults | `Modern Europe\system\scenarios\ScenarioDefaults\` (sharedData*.xml) |
-| Regionpacks (maps) | `Modern Europe\system\DisplayLibraries\Maps\<pack>\xml\` (map.xml, regions.bin, borders.brd, regions.nts) and `art\` (OperationalTerrain tiles, MiniMap.tga) |
-| Engine defs | `system\game\` actionDefs, accessorDefs, gameDefs, namespace, brainDefs, goalDefs (+ `Modern Europe\system\game\`) |
-| Strings | `system\locale\<lang>\stringTableGame.xml`, `<scenario>\game\stringTable.xml` (Gold has no `esp` locale) |
+| Scenario defaults (shared data of the official scenarios) | `Modern Europe\system\ScenarioDefaults\` (`sharedData*.xml`) |
+| Regionpacks (maps) | `Modern Europe\system\DisplayLibraries\Maps\<pack>\` (`xml\`, `art\`) |
+| Unit models / sprite tables | `Modern Europe\system\DisplayLibraries\SpriteLibraries`, `...\SpriteMaps`, models in `Modern Europe\system\UI\art\3D\` |
 | Flags / icons | `Modern Europe\system\UI\art\2D\countries\<Nation>` |
+| Engine defs | `system\game\` and `Modern Europe\system\game\` (actionDefs, accessorDefs, gameDefs, namespace, brainDefs, goalDefs) |
+| Strings | `system\locale\<lang>\stringTableGame.xml`, `<scenario>\game\stringTable.xml` (Gold has no `esp` locale) |
 
-## Reference files (read the one you need)
-- `reference/scenario-xml.md` — files of a scenario and their validity rules.
+Editor data folder (`MH_ROOT`; the source checkout root, or for the .exe the folder next to it / `Documents\MHEditor`):
+`editor_proyecto*` (one editor project per regionpack: `editor_proyecto` = MH1 World, `editor_proyecto_<pack>`,
+`editor_proyecto_gold`, `editor_proyecto_gold_<pack>`), `backup\` (original map files, conversion reports in
+`backup\conversiones\`), `logs\` (game logs, API token), `MHEditor.log`.
+
+## Starting the editor
+**Compiled** (release zip `MHEditor.<version>.zip`): run `MHEditor\MHEditor.exe` (Windows 10/11, WebView2). Menu
+*Editors*: Map (regions), Scenarios, Images, 3D models. It serves on `http://localhost:8765` (env `MH_PORT` changes it).
+The .exe has **no Python**: the `tools/*.py` commands in this guide need the source. With only the .exe, use the GUI or the
+HTTP API below.
+
+**Source** (GitHub repo, Python 3.12+): `pip install -r requirements.txt` (pywebview, shapely, numpy, Pillow, pyinstaller), then
+one of:
+| Launcher | What |
+|---|---|
+| `python tools/editor_server.py` | server + browser at `http://localhost:8765` |
+| `Region Editor.bat` / `Scenario Editor.bat` | same, opening `/` or `/scenario` |
+| `Editor (window).bat` / `Scenario Editor (window).bat` | own window without browser bars |
+| `python tools/mheditor_app.py` | the .exe's window from source |
+
+Pages: `/` map (region) editor, `/scenario` scenario editor, `/imagenes` (or `/images`) images, `/modelos` (or `/models`) 3D models.
+`editor_server.py` options: `--puerto N` (port, default 8765), `--juego mh1|gold`, `--pack <regionpack>`, `--no-abrir`,
+`--proyecto DIR` (map project, default `editor_proyecto`), `--respaldo DIR` (original-map backup), `--escenarios DIR`
+(scenario folder instead of the game's). If the port is busy it says so and exits (it reuses the running editor).
+
+**Work on copies** (always, when testing or experimenting):
+```
+python tools/editor_server.py --proyecto D:\work\proyecto --respaldo D:\work\respaldo --escenarios D:\work\escen --juego mh1 --no-abrir --puerto 8790
+```
+`--escenarios` only redirects the scenario editor. **Install** of a regionpack, regionpack conversion and the importers still
+write to the game folders.
+
+## Driving the editor through its HTTP API
+Every POST needs the header `X-MH-Token` (GET does not); Host/Origin must be localhost. The token is in
+`<data folder>\logs\mheditor_token_<port>.txt`, or set it yourself by starting the server with env `MH_API_TOKEN=<anything>`.
+Bodies are JSON. Python avoids shell quoting problems:
+```python
+import json, urllib.request
+B, TOK = 'http://localhost:8790', open(r'D:\work\root\logs\mheditor_token_8790.txt').read().strip()
+get = lambda p: json.loads(urllib.request.urlopen(B + p).read())
+post = lambda p, body: json.loads(urllib.request.urlopen(urllib.request.Request(
+    B + p, json.dumps(body).encode(), {'Content-Type': 'application/json', 'X-MH-Token': TOK}, method='POST')).read())
+print(get('/api/scen/validate?name=My%20Scenario')['issues'][:5])
+```
+A POST without the token gets HTTP 403. Useful routes (all tested):
+
+| Route | Does |
+|---|---|
+| `GET /api/game`, `POST /api/game/select {game}` | games found / switch MH1-Gold |
+| `GET /api/scen/list` | scenarios of the current game (or of `--escenarios`) |
+| `GET /api/scen/validate?name=` | the scenario editor's **Validate** (`issues`: level, msg, id, fix) |
+| `GET /api/scen/pack_check?name=&pack=` | does the scenario match a regionpack (`missing`, `extra`) |
+| `GET /api/scen/pack_sync?name=&pack=` / `POST /api/scen/pack_sync {name, pack, switch, pop_mode}` | plan / apply **Adapt** (in memory) |
+| `POST /api/scen/fix_event_players {name}` | **Set strPlayer on all actions** (in memory) |
+| `POST /api/scen/save {name}` | write the scenario (answers `needs_fit` if it does not match its map: Adapt, or resend with `ignore_pack: true`; `needs_choice` if ScenarioDefaults changed: resend with `mode: "defaults"` or `mode: "new", new_name`) |
+| `POST /api/scen/revert {name}` | drop unsaved changes |
+| `POST /api/scen/convert {name, to, out, colors, infra, units_only, complete_new, remove_partisan_event, skip_images, regionpack}` | MH1<->Gold scenario conversion (`out` absolute = anywhere; relative = target game's scenarios) |
+| `GET /api/xconvert/check?scen=&pack=` / `POST /api/xconvert {scen, scen_out, pack, pack_out, skip_images}` | region editor «Convert to Gold/MH1» (writes into the other game) |
+
+## Safety rules
+- **Work on copies.** Copy the scenario (or pack) to a scratch folder, run the tools there (`--escenarios`, `--salida`,
+  `--out`), and write to the game only when the user asked for that Save / Install / conversion.
+- The editor writes to the game **only** on **Save scenario**, **Install**, a conversion or an import. Nothing is overwritten:
+  conversions and ports refuse an existing target name.
+- **Never edit other people's Workshop content in place** (`steamapps\workshop\content\...` or a scenario someone else
+  published): Steam overwrites it and it is their work. Convert or copy it under another name; publishing a converted
+  Workshop/MH2 scenario needs its author's permission.
+- A scenario's regions must equal its regionpack's regions, or the game says *Error creating local game*. After any map
+  change, **Adapt** the scenarios that use the pack.
+- Don't "repair" user data unasked; report what Validate says and let the user choose.
+- Launch the game through Steam, not `makehist.exe` (run directly it fails with a missing Steam.dll unless Steam is
+  already running and signed in; signing in to Steam is the user's job):
+  `start "" steam://rungameid/6250` (MH1) or `start "" steam://rungameid/371190` (Gold) from cmd, or
+  `Start-Process "steam://rungameid/6250"` in PowerShell.
+- MH1 shows dates before 1601 garbled in the scenario list and HUD: start scenarios in 1601 or later.
+
+## Checking your work
+1. Scenario editor **Validate** (or `GET /api/scen/validate`): 0 errors. Its fix buttons are listed in `reference/editor.md`.
+2. Region editor **File → Validate the regionpack** for map edits.
+3. `python tools/convert_scenario.py "<scenario folder>" --a mh1|gold --comprobar` (load checks of the target game).
+4. `python tools/event_lint.py "<scenario>" [--gold] [--prefix X_]` (exit 1 if errors).
+5. Load it in the game with the game log running (`reference/load-errors.md`).
+
+## Reference files
+- `reference/editor.md` — the three editors (map, scenario, images), Validate and its fix buttons.
+- `reference/regionpacks.md` — regionpacks: files, creating (World, scratch, MH2/TGW/HOI4/EU4), **porting MH1<->Gold**, installing, Adapt, new regions.
+- `reference/scenario-conversion.md` — MH1<->Gold scenario conversion; imports from MH2, TGW, SWW, HOI4, Pax Historia, EU4.
+- `reference/events.md` — events, decisions, actions, strPlayer, what locks a turn, AI goals and war plans.
+- `reference/models.md` — the 3D model editor (import .glb/.gltf/.obj/.zip, textures, linking, DisplayLibraries).
+- `reference/scenario-xml.md` — the files of a scenario and their validity rules.
 - `reference/map-format.md` — regions.bin (incl. **u_flag**), borders.brd, regions.nts, terrain textures.
-- `reference/regionpacks.md` — regionpacks, changelog.json, map.xml renames, equivalence with `World`, Adapt.
-- `reference/events.md` — scripted events, decisions, actions, AI goals and war plans.
-- `reference/load-errors.md` — log message → cause → fix.
-- `reference/editor.md` — using MHEditor (region editor, scenario editor, images).
+- `reference/load-errors.md` — game log message → cause → fix.

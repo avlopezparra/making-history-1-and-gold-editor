@@ -24,7 +24,17 @@ TRANSFER = {'ActTransferRegionOwnership', 'ActTransferRegionControl'}
 BUILTIN_VARS = ('scratch.objPlayer', 'scratch.objScriptEvent', 'scratch.bDPInterrupt')   # filled by the game
 VAR = re.compile(r'\{[^}]*\}scratch\.\w+')
 DATE = re.compile(r'dateGameDate GTE (\S+)')
-COUNTRY_PROPS = ('strCountry', 'strFromCountry', 'strToCountry', 'strOtherCountry', 'strLosingCountryName', 'strWinningCountryName', 'strCountryName')
+# actions (and their subclasses) whose Execute looks up the acting player by strPlayer. Evidence: game.dll/moderneurope.dll
+# messages («CActProposeTreatyDef::Execute - unable to find player %s», «CActSetTradeRelations::Execute - Couldn't find ID of
+# player country %s», «Can't find player %s while executing ActAlterProperty/ActAddToProp/ActIncrementProperty/ActRemoveProperty»,
+# «CActBuildObject::Execute - Can't find player», «CActJoin/RejectAllianceWar - unable to get player», «Missing player in
+# CActCancelBuildOrder/CActCreateProducerBO/CActSetForceSize», «CActToggleGoalRef - Couldn't get player», «ActEvalHistGoalRef»),
+# and the official MH1/Gold scenarios, which always set strPlayer on treaty state changes, unit orders and alliance war votes
+PLAYER_ACTS = ('ActProposeTreatyDef', 'ActSetTradeRelations', 'ActChangeTreatyState', 'ActRunTreatyStateProcessor', 'ActCancelSingleDefensePact',
+               'ActJoinAllianceWar', 'ActRejectAllianceWar', 'ActAlterProp', 'ActIncrementProperty', 'ActBuildObject', 'ActUnitOrder',
+               'ActEvalHistGoalRef', 'ActToggleGoalRef', 'ActCancelBuildOrder', 'ActCreateProducerBO', 'ActSetForceSize', 'ActAddLogEntry')
+PLAYER_NAME = '{Object:Single:Player}scratch.objPlayer.strName'
+COUNTRY_PROPS = ('strPlayer', 'strCountry','strFromCountry', 'strToCountry', 'strOtherCountry', 'strLosingCountryName', 'strWinningCountryName', 'strCountryName')
 
 # fixed sentences (translation keys in i18n_en.json)
 M_DUP = 'la etiqueta del evento está repetida'
@@ -38,7 +48,10 @@ M_TRIG = 'el disparador abre una decisión que no existe:'
 M_LISTEN = 'el disparador escucha un evento que no existe:'
 M_ORPHAN = 'la decisión nunca se abre (ningún disparador apunta a ella)'
 M_NODEF = 'la decisión no tiene opción por defecto: la IA puede no responderla nunca'
-M_NOTRIG = 'el evento no tiene activador (objTriggerEval)'
+M_NOCHOICE = 'la decisión no tiene ninguna elección: la ventana no se puede cerrar y el turno se bloquea'
+M_BADDEF = 'la opción por defecto no es ninguna de las elecciones de la decisión (la IA no puede responderla):'
+M_BADDEFPL = 'la respuesta por defecto para un jugador humano que no contesta (strDefaultChoicePlayer) no es ninguna de las elecciones de la decisión:'
+M_NOTRIG ='el evento no tiene activador (objTriggerEval)'
 M_WAITS = 'el evento espera una decisión que no existe:'
 M_REPEAT = ('el activador TriggerEvalRandomChance se evalúa cada turno: estos efectos se repetirán mientras se cumplan las condiciones '
             '(p. ej. la guerra se vuelve a declarar después de la paz). Usa una decisión (TriggerEvalUntilAnsweredPlayerDecision):')
@@ -67,6 +80,9 @@ M_ALTER = ('el evento cambia una propiedad de un objeto (nombre visible, cultura
 M_ZERO = 'TriggerEvalRandomChance con 0 %: el juego compara rand()%100 <= 0, así que igual dispara el 1 % de los turnos'
 M_AIPCT = ('la IA casi nunca elige la opción por defecto: nDefaultChoicePercent falta o es bajo (la IA tira rand()%100 '
            'contra ese porcentaje). Pon 100 para que siempre la elija:')
+M_NOPLAYER_ACT = ('la acción no dice qué jugador la ejecuta (strPlayer): el juego no la puede ejecutar («Can\'t find player»), '
+                  'la decisión queda sin responder y el turno se bloquea. Pon strPlayer = el país que actúa:')
+M_FIXPLAYER = 'Poner strPlayer en todas las acciones'
 M_WARNOALLY = 'la guerra inicial nombra una alianza que no existe:'
 M_WARLONE = ('el juego borra esta guerra al cargar: un país de la guerra está en una alianza y la guerra no la nombra. '
              'Pon esa alianza en su bando (atacante o defensor):')
@@ -101,6 +117,15 @@ def _default_labels():
 
 def _texts(el):
     return ' '.join((p.get('value') or '') for p in el.iter('property'))
+
+
+def _war_reaction(els):
+    """True when the rules need one AccessorIsAtWar output true (a war to react to) and one false (not already at war)."""
+    outs = {P(o, 'pathOutput') for x in els for o in x.iter('object') if o.get('type') == 'AccessorIsAtWar'} - {None, ''}
+    exps = [P(o, 'expRession') or '' for x in els for o in x.iter('object') if o.get('type') == 'RuleDefExpression']
+    neg = any(('!' + v) in x for v in outs for x in exps)
+    pos = any(re.search(r'(?<!!)' + re.escape(v), x) for v in outs for x in exps)
+    return neg and pos
 
 
 def lint(s, prefix=''):
@@ -143,13 +168,16 @@ def lint(s, prefix=''):
         for v in sorted(_vars(e) - known):
             if not v.endswith(BUILTIN_VARS) and ':PlayEvent' not in v:
                 add('error', '%s %s' % (M_VAR, v))
-        for p in e.iter('property'):
-            if p.get('value') and p.get('name') in COUNTRY_PROPS and p.get('value') not in countries:
-                add('error', '%s %s' % (M_COUNTRY, p.get('value')))
+        # once per country: strPlayer usually repeats strFromCountry on the same action
+        for v in sorted({p.get('value') for p in e.iter('property') if p.get('value') and p.get('name') in COUNTRY_PROPS} - set(countries)):
+            add('error', '%s %s' % (M_COUNTRY, v))
         for o in e.iter('object'):
             ot = o.get('type') or ''
             if ot == 'AccessorGetRegion' and P(o, 'strName') and P(o, 'strName') not in regions:
                 add('error', '%s %s' % (M_REGION, P(o, 'strName')))
+            rp = next((p for p in o.findall('property') if p.get('name') == 'strRegionName'), None)
+            if ot == 'ActDevCreateUnits' and (rp is None or rp.get('value') is not None) and (P(o, 'strRegionName') or '') not in regions:
+                add('error', '%s %s' % (M_REGION, P(o, 'strRegionName') or '""'))
             if ot == 'PlayerGenNames' and P(o, 'strName') not in countries:
                 add('error', '%s %s' % (M_TO, P(o, 'strName')))
             if ot.startswith('ActDev') and ot != 'ActDevCreateUnits':
@@ -170,6 +198,14 @@ def lint(s, prefix=''):
                 add('error', M_ORPHAN)
             if not P(e, 'strDefaultChoice'):
                 add('warning', M_NODEF)
+            labels = [P(c, 'strLabel') for c in objs(e) if c.get('name') == 'objChoiceDefs']
+            if not labels:
+                add('error', M_NOCHOICE)
+            if labels and P(e, 'strDefaultChoice') and P(e, 'strDefaultChoice') not in labels:
+                add('error', '%s %s' % (M_BADDEF, P(e, 'strDefaultChoice')))
+            # strDefaultChoicePlayer = answer for a human who doesn't respond; official-scenario effect unknown, so only a warning
+            if labels and P(e, 'strDefaultChoicePlayer') and P(e, 'strDefaultChoicePlayer') not in labels:
+                add('warning', '%s %s' % (M_BADDEFPL, P(e, 'strDefaultChoicePlayer')))
         if t == 'ScriptedEventDef':
             te = next((o for o in objs(e) if o.get('name') == 'objTriggerEval'), None)
             tt = te.get('type') if te is not None else None
@@ -179,7 +215,11 @@ def lint(s, prefix=''):
                 add('error', '%s %s' % (M_WAITS, P(te, 'strDecisionType')))
             acts = {o.get('type') for o in e.iter('object') if (o.get('type') or '').startswith('Act')}
             if tt == 'TriggerEvalRandomChance' and acts & REPEAT_BAD:
-                add('error', '%s %s' % (M_REPEAT, ', '.join(sorted(acts & REPEAT_BAD))))
+                # «protect an ally» repeats by design: it reacts to another war (an at-war check that must be TRUE) and is
+                # guarded by «not already at war» (one that must be FALSE). A date war with only the guard re-declares after
+                # every peace, so it stays an error.
+                guarded = acts & REPEAT_BAD == {'ActProposeDeclareWar'} and _war_reaction([e] + pair)
+                add('warning' if guarded else 'error', '%s %s' % (M_REPEAT, ', '.join(sorted(acts & REPEAT_BAD))))
             gen = next((o for o in objs(e) if o.get('name') == 'objPlayerGen'), None)
             if gen is not None and gen.get('type') == 'PlayerGenAll' and tt == 'TriggerEvalUntilAnsweredPlayerDecision':
                 add('warning', M_ALL)
@@ -256,18 +296,69 @@ def lint_types(s, prefix=''):
                 out.append(('error', lab, '%s %s' % (M_TYPE, t), e))
                 continue
             allowed = _props_of(defs, t)
-            if _is_a(defs, t, 'ActProposeTreatyDef') and not any(c.get('name') == 'strPlayer' for c in o):
-                out.append(('error', lab, '%s %s' % (M_NOPLAYER, t), e))   # «unable to find player for treaty», turn 40 lock
-            if t == 'ActSetTradeRelations' and not any(c.get('name') == 'strPlayer' for c in o):
-                out.append(('error', lab, 'embargo sin strPlayer (quién embarga): «Couldn\'t find ID of player country», la decisión '
-                            'falla y el turno puede trabarse. Pon strPlayer = el país que embarga: %s' % t, e))
+            noplayer = needs_player(defs, t) and not _has_player(o)
+            fix = {'kind': 'evplayer', 'label': M_FIXPLAYER} if noplayer and _player_src(o, e, s) else None
             if t in ('ActAlterProperty', 'ActAlterPropertyImmed', 'ActIncrementProperty'):
-                out.append(('error', lab, '%s %s.%s' % (M_ALTER, t, P(o, 'strPropName')), e))   # 1121 Malvinas popup stuck
+                # 1121 Malvinas popup stuck: the game's message is the player lookup; with strPlayer it is untested in game
+                out.append(('error' if noplayer else 'warning', lab, '%s %s.%s' % (M_ALTER, t, P(o, 'strPropName')), e, fix))
+            elif noplayer and _is_a(defs, t, 'ActProposeTreatyDef'):
+                out.append(('error', lab, '%s %s' % (M_NOPLAYER, t), e, fix))   # «unable to find player for treaty», turn 40 lock
+            elif noplayer and t == 'ActSetTradeRelations':
+                out.append(('error', lab, 'embargo sin strPlayer (quién embarga): «Couldn\'t find ID of player country», la decisión '
+                            'falla y el turno puede trabarse. Pon strPlayer = el país que embarga: %s' % t, e, fix))
+            elif noplayer:
+                out.append(('error', lab, '%s %s' % (M_NOPLAYER_ACT, t), e, fix))
             for c in o:
                 n = c.get('name')
                 if n and allowed and n not in allowed:
                     out.append(('error', lab, '%s %s.%s' % (M_FIELD, t, n), e))
     return out
+
+
+def needs_player(defs, t):
+    return any(_is_a(defs, t, b) for b in PLAYER_ACTS)
+
+
+def _has_player(o):
+    return any(c.get('name') == 'strPlayer' and (c.get('value') or c.get('inheritFrom') or c.get('computeFrom')) for c in o)   # value="" counts as missing
+
+
+def _player_src(o, e, s):
+    """(attribute, value) for the strPlayer an action lacks, as the official scenarios do: the proposing country
+    (strFromCountry) if the action names it, else the player the event runs for (scratch.objPlayer), else the event's only country."""
+    frm = next((c for c in o if c.get('name') == 'strFromCountry'), None)
+    if frm is not None and (frm.get('value') or frm.get('inheritFrom')):
+        return ('value', frm.get('value')) if frm.get('value') else ('inheritFrom', frm.get('inheritFrom'))
+    if P(e, 'pathPlayer'):
+        return 'inheritFrom', PLAYER_NAME
+    who = [c.get('value') for g in objs(e) if g.get('type') == 'PlayerGenNames' for c in g if c.get('name') == 'strName']
+    return ('value', who[0]) if len(who) == 1 and who[0] in s.countries() else None
+
+
+def fix_players(s, prefix=''):
+    """Puts strPlayer on every event action that needs it and lacks it. Returns notes."""
+    import xml.etree.ElementTree as ET
+    defs, st, notes = _game_defs(), s.s, []
+    for e in s.all_types(EV.EVENT_TYPES):
+        lab = P(e, 'strTypeLabel') or ''
+        if not lab.startswith(prefix):
+            continue
+        n = 0
+        for o in e.iter('object'):
+            if needs_player(defs, o.get('type')) and not _has_player(o):
+                src = _player_src(o, e, s)
+                if src:
+                    for old in [c for c in o if c.get('name') == 'strPlayer']:
+                        o.remove(old)
+                        st.parent.pop(old, None), st.doc_of.pop(old, None)
+                    new = ET.Element('property', {'name': 'strPlayer', src[0]: src[1]})
+                    o.insert(0, new)
+                    st.parent[new], st.doc_of[new] = o, st.doc_of[e]   # registered like Store.set_prop does
+                    n += 1
+        if n:
+            st.touch(e, structural=True)
+            notes.append('%s: strPlayer en %d acción(es)' % (lab, n))
+    return notes
 
 
 def lint_players(s):
@@ -369,13 +460,13 @@ def lint_ai(s, prefix=''):
 def issues(s, prefix=''):
     """All checks in the editor's validation format."""
     st = s.s
-    return [{'level': lv, 'msg': '%s: %s' % (lab, msg), 'id': st.eid(el)}
-            for lv, lab, msg, el in lint(s, prefix) + lint_types(s, prefix) + lint_players(s) + lint_wars(s) + lint_ai(s, prefix)]
+    return [dict({'level': x[0], 'msg': '%s: %s' % (x[1], x[2]), 'id': st.eid(x[3])}, **({'fix': x[4]} if len(x) > 4 and x[4] else {}))
+            for x in lint(s, prefix) + lint_types(s, prefix) + lint_players(s) + lint_wars(s) + lint_ai(s, prefix)]
 
 
 if __name__ == '__main__':
     import gamepaths
-    gamepaths.select('mh2' if '--gold' in sys.argv else 'mh1')
+    gamepaths.select('gold' if '--gold' in sys.argv else 'mh1', remember=False)    # a CLI check keeps the editor's game choice
     import editor_server as E
     pre = sys.argv[sys.argv.index('--prefix') + 1] if '--prefix' in sys.argv else ''
     args = [a for a in sys.argv[1:] if not a.startswith('--') and a != pre]

@@ -41,9 +41,9 @@ class ColorMap:
         self.cnt = np.bincount(key, minlength=1 << 15)
         self.lut = np.stack([np.bincount(key, weights=dst_pixels[:, i], minlength=1 << 15) for i in range(3)], 1) \
             / np.maximum(self.cnt, 1)[:, None]
-        X = np.c_[src_pixels, np.ones(len(src_pixels))]
-        idx = np.random.default_rng(0).choice(len(X), min(len(X), 300000), replace=False)
-        self.W = np.linalg.lstsq(X[idx], dst_pixels[idx], rcond=None)[0]
+        idx = np.random.default_rng(0).choice(len(src_pixels), min(len(src_pixels), 300000), replace=False)
+        X = np.c_[src_pixels[idx], np.ones(len(idx))]      # only the sample: the full array in float64 ran out of memory
+        self.W = np.linalg.lstsq(X, dst_pixels[idx], rcond=None)[0]
 
     def __call__(self, px):
         q = px >> 3
@@ -64,8 +64,11 @@ def port(orig_dir, mod_dir, target_dir, out_dir, log=print):
         by_size.setdefault(size_of(n), []).append(n)
     report = []
     for size, group in sorted(by_size.items(), reverse=True):
-        src = np.concatenate([load(os.path.join(orig_dir, n), size)[..., :3].reshape(-1, 3) for n in group])
-        dst = np.concatenate([load(os.path.join(target_dir, n), size)[..., :3].reshape(-1, 3) for n in group])
+        # a strided sample (<= ~4M pixels) is plenty for a 32k-colour table; every pixel of 100+ tiles of 1024x1024
+        # needed several GB (WorldModern1122 ran out of memory)
+        step = max(1, size * size * len(group) // 4000000)
+        src = np.concatenate([load(os.path.join(orig_dir, n), size)[..., :3].reshape(-1, 3)[::step] for n in group])
+        dst = np.concatenate([load(os.path.join(target_dir, n), size)[..., :3].reshape(-1, 3)[::step] for n in group])
         cmap = ColorMap(src, dst)
         err = np.abs(cmap(src) - dst).mean()
         for n in group:

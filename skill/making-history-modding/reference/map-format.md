@@ -1,7 +1,14 @@
 # Map format (`DisplayLibraries\Maps\<pack>\xml\`)
 All little-endian; coordinates are float32 degrees (x = lon, y = lat). `map.xml` names the three files
 (`fileRegionData`, `fileTriShapeGroup`, `fileBorders`) and world bounds (-180..180, -90..105, bWrapX).
-The editor's `tools/mhmap.py` (`load_map`, `save_map`) round-trips all three byte-identically; `tools/check_map.py` validates.
+The editor's `tools/mhmap.py` (`load_map(xml_folder)`, `save_map(m, xml_folder)`) round-trips all three byte-identically.
+Compare a modified map with its original (read-only; arguments are the two `xml` folders, optional region names add detail):
+```
+python -I tools/check_map.py "<original pack>\xml" "<new pack>\xml" [Region1 Region2 ...]
+```
+Healthy output: `pasos de longitud cero: 0` and `bordes que NO son exactamente las aristas compartidas: 0`
+(it also lists changed/removed borders and invalid outlines of the touched regions).
+Never hand-edit these binaries: use the region editor (it checks meshes before saving) or `mhmap` on a copy.
 
 ## regions.bin (region logic; World: 852 regions)
 ```
@@ -43,5 +50,7 @@ Meshes repeat vertices; join by coordinate when tracing outlines.
 ## Terrain textures (`art\OperationalTerrain\OperationalTerrain-CC-RR.tga`)
 Raw DXT5/BC3, no header despite `.tga`; 1024² plus mipmaps `-01..-04`. 24 cols × 13 rows of 15° (CC from -180 lon, RR from +105 lat southward).
 **Borders are painted into the textures** — moving a border needs repainting (`tools/paint_changes.py`, `fix_texture.py`).
-Pillow: `Image.frombytes('RGBA', (n, n), data, 'bcn', 3)`. Gold textures differ from MH1: repaint, don't copy.
+Pillow: `Image.frombytes('RGBA', (n, n), data, 'bcn', 3)`. Gold textures differ from MH1: repaint, don't copy
+(`tools/port_regionpack.py` ports a whole pack; `python tools/port_tiles.py <MH1 original OperationalTerrain> <mod OperationalTerrain> <target OperationalTerrain> <output folder>`
+ports single changed tiles with a colour table).
 `map.xml` `RegionRename` renames regions without touching the binaries.

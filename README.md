@@ -1,4 +1,4 @@
-# Making History 1 & Gold Editor 4.0
+# Making History 1 & Gold Editor 4.1
 
 <img width="1672" height="941" alt="297d7030-6196-423d-8a65-2a72f5bccb2a copia" src="https://github.com/user-attachments/assets/64a68a15-553d-413e-b5d8-0cd624c27aed" />
 
@@ -25,7 +25,7 @@ It is recomendable to also use this editor with a Code AI LLM such as Claude Cod
 - **Report bugs:** alopezcl@protonmail.com (or open an issue)
 - **Donations:** [Paypal](https://www.paypal.com/paypalme/alopcl)
 
-Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.0**.
+Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.1**.
 
 ## What it does
 - **Region editor**: move nodes, draw, cut, merge, create, rename and delete regions; topology-safe shape changes; installs the
@@ -38,8 +38,12 @@ Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.0**.
   For AI coding agents (Claude Code, Codex...): [AGENTS.md](AGENTS.md).
 
 ## Use the program (nothing to install)
-Download **MHEditor.<version>.zip** (e.g. MHEditor.4.0.zip; it also contains the Claude skill `Making_History_1_and_Gold_Editing_Skill.md`) from [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/), unzip it and run
+Download **MHEditor.<version>.zip** (e.g. MHEditor.4.1.zip) from [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/), unzip it and run
 `MHEditor.exe` (Windows 10/11 64-bit; uses WebView2, already included in Windows 11).
+The zip also contains **`LLM_GUIDE\`**: step-by-step Markdown instructions that an AI assistant (Claude Code, Codex, ChatGPT…)
+can follow to use the editor and its tools: converting regionpacks and scenarios between MH1 and Gold, importing from other
+games, events, 3D models, load errors. Point your assistant to `LLM_GUIDE\SKILL.md` first.
+(`Making_History_1_and_Gold_Editing_Skill.md` next to the exe is a copy of that `SKILL.md`, kept for older links.)
 
 ## Run it in the browser (from source)
 The editor is a web app that runs **on your own PC** (a small local Python server) and reads/writes your game folder, so it cannot be
@@ -65,8 +69,10 @@ Environment variables: `MH_ROOT` (where projects and logs are kept), `MH_STEAM_C
 library), `MH_GAME_MH1` / `MH_GAME_GOLD` (game folder of a non-Steam install), `MH_PORT` (port of the `.exe`).
 
 ## Claude Code skill
-[`skill/making-history-modding`](skill/making-history-modding/SKILL.md) teaches Claude Code how to mod MH1 and Gold: game folders,
-scenario XML, the map binaries (regions.bin and its `u_flag`), regionpacks and changelogs, events, load errors and this editor.
+[`skill/making-history-modding`](skill/making-history-modding/SKILL.md) teaches Claude Code (or any LLM) how to mod MH1 and Gold:
+game folders, starting and scripting the editor, converting regionpacks and scenarios between MH1 and Gold, importers, events,
+3D models, scenario XML, the map binaries (regions.bin and its `u_flag`), and load errors. The release zip ships the same folder
+as `MHEditor\LLM_GUIDE\`.
 Install it by copying the folder to `~/.claude/skills/` (Windows: `%USERPROFILE%\.claude\skills\`), so you end up with
 `~/.claude/skills/making-history-modding/SKILL.md`; Claude Code picks it up in new sessions.
 

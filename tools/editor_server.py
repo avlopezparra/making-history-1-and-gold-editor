@@ -435,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
                              'fraccion': c.get('fraccion'), 'controlador': c.get('controller'), 'terreno': c.get('terrain'),
                              'mar': c.get('sea'), 'poblacion': c.get('pop_fractions'), 'historicos': c.get('historic'),
                              'poblacion_manual': c.get('population'), 'ciudad': c.get('city'), 'nacion': c.get('nation'),
-                             'madres': c.get('mothers')} for c in rep['new_regions']]
+                             'madres': c.get('mothers'), 'poblacion_solo': c.get('pop_only')} for c in rep['new_regions']]
                     ns = payload.get('new_scenario')
                     if ns:
                         try:
@@ -481,7 +481,7 @@ class Handler(BaseHTTPRequestHandler):
                 # region that exists in the map but not in the open scenario (e.g. if its registration failed)
                 x = {'nombre': payload['name'], 'madre': payload.get('mother'), 'pais': payload.get('owner'),
                      'controlador': payload.get('controller'), 'terreno': payload.get('terrain'),
-                     'poblacion_manual': payload.get('population'), 'texto': payload.get('text'),
+                     'poblacion_manual': payload.get('population'), 'texto': payload.get('text'), 'historicos': payload.get('historic'),
                      'poblacion': {payload['mother']: float(payload.get('pop_pct') or 0) / 100} if payload.get('mother') else None}
                 # inhabitants set by hand (the dialog proposes the changelog ones): taken from the mother instead of using the %
                 if x['poblacion_manual'] is not None:
@@ -1296,6 +1296,9 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                             if g_new is not None and g_m is not None:
                                 goes = (lambda gn, gm: lambda px, py: gn.distance(Point(px, py)) < gm.distance(Point(px, py)))(g_new, g_m)
                             pops = x.get('poblacion')   # {region de origen: fraccion de sus habitantes} elegida en el dialogo
+                            only = x.get('poblacion_solo')       # «quitar población solo de la región seleccionada»
+                            if pops and only in pops:
+                                pops = {only: pops[only]}
                             exact = (x.get('pob_por_escenario') or {}).get(name)
                             manual = x.get('poblacion_manual') if not pops and exact is None else None   # by hand or from the GeoJSON
                             notes += scenario_core.add_new_region(s, nm, mother=mother, fraction=0 if (pops or exact is not None or manual is not None) else (x.get('fraccion') or 0),
@@ -1308,10 +1311,9 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                             if manual is not None:
                                 # inhabitants set by hand come from the source regions (by their area), not from nothing:
                                 # before, the mother lost the area % and then the hand-set figure overwrote it (inhabitants were lost)
-                                ms = {project.renames.get(k, k) if k not in have_regions else k: float(a or 0) for k, a in (x.get('madres') or {}).items()}
-                                ms = {k: a for k, a in ms.items() if k in have_regions and a > 0} or {mother: 1.0}
-                                tot = sum(ms.values())
-                                notes += scenario_layers.take_population(s, nm, {k: float(manual) * a / tot for k, a in ms.items()})
+                                ms = {project.renames.get(k, k) if k not in have_regions else k: a for k, a in (x.get('madres') or {}).items()}
+                                notes += scenario_layers.take_population(s, nm, scenario_layers.manual_split(
+                                    manual, ms, mother, have_regions, project.renames.get(only, only) if only and only not in have_regions else only))
                             # owner / controller chosen on creation (otherwise inherits the mother's)
                             sp(j * 6 + 3, '%s: asignando propietario y controlador' % nm)
                             vals = {k: v for k, v in (('strOwner', x.get('pais')), ('strController', x.get('controlador') or x.get('pais'))) if v}
@@ -1342,7 +1344,10 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                         # historic countries chosen on creation (if none were chosen, the mother's)
                         if x.get('historicos') is not None:
                             sp(j * 6 + 4, '%s: asignando los países históricos' % nm)
-                            notes += scenario_layers.set_historic(s, nm, x['historicos'])
+                            try:        # no historic list in this scenario: cities, resources and units must still move
+                                notes += scenario_layers.set_historic(s, nm, x['historicos'])
+                            except ValueError as e:
+                                notes.append('AVISO %s: %s' % (nm, e))
                         # cities, resources and units inside the new region (from all the clipped regions)
                         sp(j * 6 + 5, '%s: pasando ciudades, recursos y unidades' % nm)
                         notes += scenario_layers.reassign_by_geometry(s, nm, g_new)
@@ -2210,6 +2215,10 @@ def scen_post(path, p):
         if path == '/api/scen/remove_condition':
             s = scenario(p['name'])
             return {'notes': scenario_events.remove_condition(s, p['obj']), 'dirty': _dirty_of(s)}
+        if path == '/api/scen/fix_event_players':
+            import event_lint
+            s = scenario(p['name'])
+            return {'notes': event_lint.fix_players(s), 'dirty': _dirty_of(s)}
         if path == '/api/scen/fix_event_region':
             s = scenario(p['name'])
             notes = scenario_events.fix_event_region(s, p['obj'], p['prop'], p['region'], p['action'], p.get('new'))
@@ -2740,6 +2749,8 @@ def xconvert_api(p):
         if pack and old == pack and pack_out != pack:
             convert_scenario.retarget_map(rep['salida'], pack, pack_out)
             rep['notas'].append('el escenario usa el regionpack convertido: %s' % pack_out)
+            # convert() checked the regions against the old pack name
+            rep['comprobacion'] = convert_scenario.self_check(rep['salida'], dst, rep['origen'], src)
         res['resumen'] = convert_scenario.summary(rep)
         res['scen'] = rep['salida']
     return res
@@ -2851,7 +2862,7 @@ def main():
             if d.isdigit() or d == 'rehacer':
                 shutil.rmtree(os.path.join(h, d), ignore_errors=True)
     ThreadingHTTPServer.allow_reuse_address = False
-    gamepaths.select(a.juego or gamepaths.load_choice(), remember=bool(a.juego))
+    gamepaths.select(a.juego or gamepaths.load_choice(), remember=bool(a.juego) and not a.escenarios)   # a test server keeps the user's game
     if a.escenarios:
         scenario_core.SCEN_ROOT = os.path.abspath(a.escenarios)
         scenario_core.BACKUP_ROOT = os.path.join(scenario_core.SCEN_ROOT, '_respaldo')

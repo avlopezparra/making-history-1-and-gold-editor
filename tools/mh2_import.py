@@ -380,7 +380,7 @@ def convert(src, pack, name, template=None, display=None, open_scenario=None, pr
         _onto_wmr(data, pm)
     y, mo, d = data['date']
     name = scenario_new.create_scenario(name, pack, template, display or name,
-                                        'Convertido de %s (%s)' % (GAME_NAMES[game], os.path.basename(src.rstrip('\\/'))), y, mo, d)
+                                        'Converted from %s (%s)' % (GAME_NAMES[game], os.path.basename(src.rstrip('\\/'))), y, mo, d)
     try:
         notes, warns = ['escenario %s creado (%02d/%02d/%d, regionpack %s)' % (name, d, mo, y, pack)], []
         for f in ('Title.tga', 'Button.tga', 'ButtonOver.tga'):     # the template's list images would show another scenario: none
@@ -447,9 +447,10 @@ def _surrender_dependents(s, data, nat, present, city_name, notes, warns):
                  + (', %d sin capital se funden con ella' % merged if merged else ''))
 
 
-def _country_types(s, data, nat, notes, majors=8, minor_regions=3):
+def _country_types(s, data, nat, notes, majors=8, minors=22, minor_regions=3):
     """MH1's three tiers, from each country's industry: the 'majors' with most IPUs are PLAYABLE (MH1's great powers),
-    other countries with at least 'minor_regions' regions FEATURED (selectable minors), the rest (puppets included) neither."""
+    the next 'minors' with at least 'minor_regions' regions FEATURED (selectable minors; MH1's own scenarios have ~30 selectable in
+    all), the rest (puppets included) neither."""
     st = s.s
     puppets = {nat[k] for k, v in data['nations'].items() if v.get('status') == 'Puppet' and k in nat}
     ipus, nreg = Counter(), Counter()
@@ -461,8 +462,9 @@ def _country_types(s, data, nat, notes, majors=8, minor_regions=3):
                 ipus[o] += sum(int(p.get('value') or 0) for p in c.iter('property') if p.get('name') == 'nIPUs')
     alive = [n for n, c in s.countries().items() if prop(c, 'bSurrendered') != 'true']
     big = set(sorted((n for n in alive if n not in puppets), key=lambda n: -ipus[n])[:majors])
-    for n in alive:
-        t = 'COUNTRYTYPE_PLAYABLE' if n in big else 'COUNTRYTYPE_FEATURED' if n not in puppets and nreg[n] >= minor_regions else 'COUNTRYTYPE_NON_FEATURED'
+    feat = set(sorted((n for n in alive if n not in puppets and n not in big and nreg[n] >= minor_regions), key=lambda n: -ipus[n])[:minors])
+    for n in s.countries():     # surrendered ones (colonies) are not playable either, as in the game's own scenarios
+        t = 'COUNTRYTYPE_NON_FEATURED' if n not in alive else 'COUNTRYTYPE_PLAYABLE' if n in big else 'COUNTRYTYPE_FEATURED' if n in feat else 'COUNTRYTYPE_NON_FEATURED'
         st.set_prop(s.countries()[n], 'eCountryType', t)
         st.set_prop(s.countries()[n], 'bNonPlayable', 'false' if n in big else 'true')
     notes.append('jugables (grandes potencias por industria): %s' % ', '.join(sorted(big)))
@@ -726,6 +728,7 @@ def _build(s, data, pm, notes, warns, tick, use, short='MH2'):
     notes.append('banderas de %s para %d de %d naciones' % (short if short != 'MH2' and _game_flags(short) else 'MH2', flags, len(present)))
     if data.get('dependents'):
         _surrender_dependents(s, data, nat, present, city_name, notes, warns)
+    if short != 'MH2':
         _country_types(s, data, nat, notes)
     warns += ['AVISO naciones: %s' % x for x in scenario_new.check_nations(s)]
     if short != 'MH2':
@@ -775,5 +778,6 @@ def _flag(s, name, v, short='MH2'):
     out = os.path.join(T.countries_dir(s.name), T.safe_name(name))
     dec = f[:-4] + '-Decal.dds'          # TGW / SWW: the nation's roundel next to its flag
     files = T.flag_set(Image.open(f), decal=Image.open(dec), removebg=False) if f.endswith('.dds') and os.path.isfile(dec)         else T.flag_set(Image.open(f), only='flag')
+    files['leader-lobby.tga'] = T.leader_lobby_layers(flag=Image.open(f))     # else the lobby shows MH1's own picture for that name
     T.write_files({os.path.join(out, k): T.encode(im, k, T.FLAG_FMT.get(k, T.DEFAULT_FMT)) for k, im in files.items()}, 'bandera-' + T.safe_name(name))
     return 1

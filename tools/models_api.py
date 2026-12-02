@@ -2,8 +2,9 @@
 
 Writing to the scenario only on an explicit user action («Guardar en el escenario»): the new .nif goes to
 scenarios/<Esc>/ui/art/3D/Custom/<Sprite>.nif (plus its .kf) and the Sprite in the scenario's SpriteLib is pointed to
-«/../Modern Europe/system/ui/art/3D/Custom/<Sprite>.nif» (the game looks for that path first in the scenario). The SpriteLib
-change stays in memory until the scenario editor's «Guardar». If the .nif already existed, it is backed up first.
+«/../Modern Europe/system/ui/art/3D/Custom/<Sprite>.nif» (the game looks for that path first in the scenario); the same
+button saves that SpriteLib. A scenario without its own SpriteLib*.xml first gets a copy of the game's DisplayLibraries
+(_own_sprite_libraries). If the .nif already existed, it is backed up first.
 """
 import base64
 import io
@@ -59,8 +60,9 @@ def kf_for(path):
     kf = os.path.splitext(path)[0] + '.kf'
     if os.path.exists(kf):
         return kf
-    rel = os.path.relpath(kf, sc.SCEN_ROOT)
-    if not rel.startswith('..'):
+    root = os.path.normcase(os.path.abspath(sc.SCEN_ROOT)) + os.sep
+    if os.path.normcase(os.path.abspath(kf)).startswith(root):     # (relpath raised ValueError for a .nif on another drive)
+        rel = os.path.abspath(kf)[len(root):]
         g = os.path.join(sc.GAME, 'Modern Europe', 'system', rel.split(os.sep, 1)[1])
         if os.path.exists(g):
             return g
@@ -113,19 +115,23 @@ def _safe(name):
 
 
 def _write_to_scenario(s, sprite_id, n, src_path):
-    """Saves n as Custom/<Sprite>.nif in the scenario (with .kf) and points the Sprite there (in memory)."""
+    """Saves n as Custom/<Sprite>.nif in the scenario (with .kf) and points the Sprite there (in memory; _write_and_link saves it)."""
     st = sc.STORE
     el = st.get(int(sprite_id))
     if el.get('type') != 'Sprite':
         raise ValueError('no es un Sprite')
-    path_xml = st.doc_of.get(el)
-    if not path_xml or os.path.normcase(os.path.dirname(os.path.dirname(path_xml))) != os.path.normcase(s.dir) and \
-            not os.path.normcase(path_xml).startswith(os.path.normcase(s.dir) + os.sep):
-        raise ValueError('el Sprite no es del SpriteLib del escenario: el escenario necesita su propio DisplayLibraries/SpriteLib*.xml')
+    notes = []
+    if not _in_scenario(s, st.doc_of.get(el)):
+        notes += _own_sprite_libraries(s)
+        game_el = el
+        el = next((e for e in s.all('Sprite', lambda f: f.startswith('SpriteLib') and f != 'SpriteLibraries.xml')
+                   if prop(e, 'strName') == prop(el, 'strName')), None)
+        if el is None:      # own SpriteLib without this Sprite (e.g. MH1-made DisplayLibraries in Gold): the game's is added to it
+            el = _add_game_sprite(s, game_el)
+            notes.append('Sprite «%s» del juego añadido a %s' % (prop(el, 'strName'), os.path.basename(st.doc_of[el])))
     nm = _safe(prop(el, 'strName'))
     rel = 'ui/art/3D/Custom/%s.nif' % nm
     dst = os.path.join(s.dir, *rel.split('/'))
-    notes = []
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     for p in (dst, os.path.splitext(dst)[0] + '.kf'):
@@ -134,6 +140,7 @@ def _write_to_scenario(s, sprite_id, n, src_path):
             os.makedirs(os.path.dirname(bk), exist_ok=True)
             shutil.copy2(p, bk)
             notes.append('respaldo: %s' % bk)
+    notes += _bring_textures(n, os.path.dirname(os.path.abspath(src_path)), os.path.dirname(dst))
     data = n.to_bytes()
     N.Nif.parse(data)       # check: read back
     with open(dst, 'wb') as f:
@@ -146,11 +153,119 @@ def _write_to_scenario(s, sprite_id, n, src_path):
         shutil.copy2(src_kf, os.path.splitext(dst)[0] + '.kf')
         notes.append('copiado %s.kf' % nm)
     st.set_prop(el, 'fileName', new_ref)
+    # only to a .kf that exists: infantry share «Infantry.kf» (no <model>.kf next to the .nif), and the link stays on it
+    has_kf = os.path.exists(os.path.splitext(dst)[0] + '.kf')
+    game_anims = None
     for a in el.iter('object'):
         if a.get('type') == 'AnimationData' and prop(a, 'fileName'):
-            st.set_prop(a, 'fileName', new_ref[:-4] + '.kf')
-    notes.append('Sprite «%s» -> %s (falta «Guardar»)' % (prop(el, 'strName'), new_ref))
+            if has_kf:
+                st.set_prop(a, 'fileName', new_ref[:-4] + '.kf')
+            elif not _ref_exists(s, prop(a, 'fileName')):    # 4.0 pointed infantry to a Custom .kf never written: the game's again
+                if game_anims is None:
+                    game_anims = _game_animations(os.path.basename(st.doc_of.get(el, '')), prop(el, 'strName'))
+                if game_anims.get(prop(a, 'strName')):
+                    st.set_prop(a, 'fileName', game_anims[prop(a, 'strName')])
+                    notes.append('animación %s -> %s' % (prop(a, 'strName'), game_anims[prop(a, 'strName')]))
+    notes.append('Sprite «%s» -> %s' % (prop(el, 'strName'), new_ref))
+    return notes, sc.STORE.eid(el)
+
+
+def _bring_textures(n, src_dir, dst_dir):
+    """External textures of n (the game reads them next to the .nif) copied from the original folder to Custom/.
+    A different file of the same name already in Custom/ (another unit's) is not overwritten: that texture is embedded."""
+    import filecmp
+    notes = []
+    if os.path.normcase(src_dir) == os.path.normcase(dst_dir):
+        return notes
+    for i, b in enumerate(n.blocks):
+        if b['_type'] != 'NiSourceTexture' or b.get('Use External') == 0:
+            continue
+        f = M.texture_path(N.string(b.get('File Name', '')), src_dir)
+        if not f:
+            continue
+        t = M.texture_path(os.path.basename(f), dst_dir) or os.path.join(dst_dir, os.path.basename(f))
+        if not os.path.exists(t):
+            shutil.copy2(f, t)
+            notes.append('copiada textura %s' % os.path.basename(f))
+        elif not filecmp.cmp(f, t, shallow=False):
+            img, _ = M.texture_image(n, i, src_dir)
+            if img is not None:
+                M.set_texture(n, i, img)
+                notes.append('textura %s incrustada (otra con ese nombre ya está en Custom)' % os.path.basename(f))
     return notes
+
+
+def _ref_exists(s, ref):
+    """A «/../Modern Europe/system/...» file of a Sprite: in the scenario (it goes first) or in the game."""
+    rel = ref.replace('\\', '/').split('/system/', 1)[-1]
+    return any(os.path.exists(os.path.join(d, *rel.split('/'))) for d in (s.dir, os.path.join(sc.GAME, 'Modern Europe', 'system')))
+
+
+def _game_animations(lib_file, sprite):
+    """{animation name: .kf} of the Sprite of the same name in the game's SpriteLib file."""
+    p = os.path.join(sprite_scale.game_dir(), lib_file)
+    if not os.path.exists(p):
+        return {}
+    for e in sc.STORE.open(p).getroot().iter('object'):
+        if e.get('type') == 'Sprite' and prop(e, 'strName') == sprite:
+            return {prop(a, 'strName'): prop(a, 'fileName') for a in e.iter('object') if a.get('type') == 'AnimationData'}
+    return {}
+
+
+def _add_game_sprite(s, game_el):
+    """Copy of the game's Sprite in the scenario's SpriteLib file of the same name (or its first SpriteLib*.xml)."""
+    import copy
+    st = sc.STORE
+    libs = [p for p in s.paths if _in_scenario(s, p) and os.path.basename(p).startswith('SpriteLib')
+            and os.path.basename(p) != 'SpriteLibraries.xml' and p in st.docs]
+    if not libs:
+        raise ValueError('el escenario no tiene DisplayLibraries/SpriteLib*.xml')
+    want = os.path.basename(st.doc_of.get(game_el, '')).lower()
+    path = next((p for p in libs if os.path.basename(p).lower() == want), libs[0])
+    el = copy.deepcopy(game_el)
+    st.attach(el, st.docs[path].getroot(), path=path)
+    return el
+
+
+def _in_scenario(s, path_xml):
+    return bool(path_xml) and os.path.normcase(os.path.abspath(path_xml)).startswith(os.path.normcase(os.path.abspath(s.dir)) + os.sep)
+
+
+def _own_sprite_libraries(s):
+    """Scenario without its own SpriteLib*.xml: copies the current game's sprite libraries and sprite maps into its
+    DisplayLibraries (as converted scenarios do, tgw_units.own_display_libraries) and opens them in the editor."""
+    import tgw_units
+    st = sc.STORE
+    sx = os.path.abspath(s.path('scenario.xml'))
+    was_dirty = sx in st.dirty
+    if os.path.isfile(sx) and re.search(r'name="str(?:SpriteLib|SpriteMap)Name" value="[^"]',
+                                        open(sx, encoding='utf-8', errors='replace').read()):
+        st.backup(sx, time.strftime('%Y%m%d-%H%M%S'))     # own_display_libraries rewrites it on disk, outside Store.save
+    notes = tgw_units.own_display_libraries(s.dir, os.path.join(sc.GAME, 'Modern Europe', 'system'))
+    # the same change in memory, so a later «Guardar» of scenario.xml does not undo it
+    if sx in st.docs:
+        for e in st.docs[sx].getroot().iter('object'):
+            for k in ('strSpriteLibName', 'strSpriteMapName'):
+                if prop(e, k):
+                    st.set_prop(e, k, '')
+        if not was_dirty:
+            st.dirty.discard(sx)     # memory = disk again
+    dl = os.path.join(s.dir, 'DisplayLibraries')
+    for f in sorted(os.listdir(dl)):
+        p = os.path.abspath(os.path.join(dl, f))
+        if f.endswith('.xml') and p not in s.paths:
+            s.paths.append(p)
+            st.open(p)
+    return notes
+
+
+def _write_and_link(s, sprite_id, n, path):
+    """Explicit «Guardar en el escenario y vincular»: writes the .nif and also saves the SpriteLib link (it used to stay unsaved)."""
+    notes, sid = _write_to_scenario(s, sprite_id, n, path)
+    # only the SpriteLib of this Sprite: other pending SpriteLib edits (3D scale) wait for their own «Guardar»
+    lib = sc.STORE.doc_of[sc.STORE.get(sid)]
+    r = sc.STORE.save([lib])
+    return notes + ['guardado: %s' % ', '.join(os.path.basename(x) for x in r['written'])] * bool(r['written']), sid
 
 
 def set_texture(s, p):
@@ -158,11 +273,24 @@ def set_texture(s, p):
     path = _allowed(p['path'])
     n = N.Nif.load(path)
     img = _img(p['png'])
+    notes = _check_size(img, M.texture_image(n, int(p['block']), os.path.dirname(path))[0])
     M.set_texture(n, int(p['block']), img, embed=p.get('embed', True))
     n.compact()
     if not p.get('sprite_id'):
-        return {'glb': base64.b64encode(M.export_glb(n, os.path.dirname(path))).decode()}
-    return {'notes': _write_to_scenario(s, p['sprite_id'], n, path)}
+        return {'glb': base64.b64encode(M.export_glb(n, os.path.dirname(path))).decode(), 'notes': notes}
+    saved, sid = _write_and_link(s, p['sprite_id'], n, path)
+    return {'notes': notes + saved, 'sprite_id': sid}
+
+
+def _check_size(img, old):
+    """The new texture must keep the original's proportions (the model's UVs map onto it); another size is scaled."""
+    if old is None or img.size == old.size:
+        return []
+    (w, h), (ow, oh) = img.size, old.size
+    if w * oh != h * ow:
+        raise ValueError('La textura nueva mide %d×%d y la original %d×%d: no encaja en el modelo. '
+                         'Usa el mismo tamaño (o la misma proporción).' % (w, h, ow, oh))
+    return ['La textura nueva mide %d×%d (la original %d×%d): se guarda a %d×%d.' % ((w, h, ow, oh) + M._pow2(img).size)]
 
 
 def find_blender():
@@ -197,28 +325,30 @@ def blend_to_glb(raw):
 
 
 def import_model(s, p):
-    """p: {template(path .nif), file(b64), ext('glb'|'gltf'|'obj'|'zip'|'nif'|'blend'), keep[], target_size?, sprite_id?}"""
+    """p: {template(path .nif), file(b64), ext('glb'|'gltf'|'obj'|'zip'|'nif'|'blend'), extra{name: b64}?, keep[], target_size?, sprite_id?}"""
     path = _allowed(p['template'])
     n = N.Nif.load(path)
     raw = base64.b64decode(p['file'].split(',', 1)[-1])
     ext = p.get('ext', 'glb').lower()
+    # files chosen together with the model (.mtl, textures, .bin): {name: data URL}
+    side = {k: base64.b64decode(v.split(',', 1)[-1]) for k, v in (p.get('extra') or {}).items()}
     if ext == 'zip':
         z = zipfile.ZipFile(io.BytesIO(raw))
         files = {os.path.basename(k): z.read(k) for k in z.namelist() if not k.endswith('/')}
         g = next((k for k in files if k.lower().endswith(('.glb', '.gltf'))), None)
         o = next((k for k in files if k.lower().endswith('.obj')), None)
         if g:
-            meshes = M.load_gltf_meshes(files[g])
+            meshes = M.load_gltf_meshes(files[g], files)
         elif o:
             meshes = M.load_obj_meshes(files[o].decode('utf-8', 'replace'), files)
         else:
             raise ValueError('el .zip no tiene .glb, .gltf ni .obj')
     elif ext in ('glb', 'gltf'):
-        meshes = M.load_gltf_meshes(raw)
+        meshes = M.load_gltf_meshes(raw, side)
     elif ext == 'blend':
         meshes = M.load_gltf_meshes(blend_to_glb(raw))
     elif ext == 'obj':
-        meshes = M.load_obj_meshes(raw.decode('utf-8', 'replace'), {})
+        meshes = M.load_obj_meshes(raw.decode('utf-8', 'replace'), side)
     elif ext == 'nif':
         meshes = M.load_nif_meshes(N.Nif.parse(raw), axes=p.get('axes') or 'mh')
     else:
@@ -227,12 +357,35 @@ def import_model(s, p):
     r = M.import_meshes(n, meshes, keep=keep, target_size=float(p['target_size']) if p.get('target_size') else None, fit=p.get('fit', True),
                         default_parent=p.get('parent') or None)
     r['placed'] += M.fit_attachments(n)
+    miss = _missing_side(ext, raw, side)
+    if miss:
+        r['placed'].insert(0, 'Sin elegir junto al modelo: %s. Esas texturas no se importan.' % ', '.join(miss))
     out = {'result': r}
     if p.get('sprite_id'):
-        out['notes'] = _write_to_scenario(s, p['sprite_id'], n, path)
+        out['notes'], out['sprite_id'] = _write_and_link(s, p['sprite_id'], n, path)
+        if miss:
+            out['notes'].insert(0, r['placed'][0])
     else:
         out['glb'] = base64.b64encode(M.export_glb(n, os.path.dirname(path))).decode()
     return out
+
+
+def _missing_side(ext, raw, files):
+    """Files an .obj (its .mtl and the .mtl's textures) or a .gltf (its images) names that were not chosen with it."""
+    import json
+    if ext == 'obj':
+        mtls = re.findall(r'^[ \t]*mtllib[ \t]+(.+?)\s*$', raw.decode('utf-8', 'replace'), re.M)
+        names = list(mtls)
+        for m in mtls:
+            mtl = M._side_file(files, m)
+            if mtl is not None:     # «map_Kd -bm 1 tex.png»: options before the file, as load_obj_meshes reads it
+                names += [x.split()[-1] if x.startswith('-') else x
+                          for x in re.findall(r'^[ \t]*map_Kd[ \t]+(.+?)\s*$', mtl.decode('utf-8', 'replace'), re.M)]
+    elif ext == 'gltf':
+        names = [x['uri'] for x in json.loads(raw).get('images', []) if x.get('uri') and not x['uri'].startswith('data:')]
+    else:
+        return []
+    return [os.path.basename(x.replace('\\', '/')) for x in names if M._side_file(files, x) is None]
 
 
 def save_spritelib(s):

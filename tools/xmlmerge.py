@@ -76,7 +76,7 @@ def props(el):
 def merge_list(b, o, t):
     """Ordered list: the target's, removing what the scenario removed and adding what it added."""
     removed = Counter(b) - Counter(o)
-    added = Counter(o) - Counter(b)
+    added = Counter(o) - Counter(b) - (Counter(t) - Counter(b))     # added by both: once (MKDKeySet had ALIAS_LAND_PARTISANS twice)
     res = []
     rem = Counter(removed)
     for x in t:
@@ -138,13 +138,10 @@ class Merger:
         for k, tc in keyed(list(t)):
             if k in odict:
                 children.append((k, self.merge(bkeys.get(k), odict[k], tc, path + [self._name(k)])))
-            elif k in bkeys:     # the scenario removed it
-                if canon(bkeys[k]) == canon(tc):
-                    self.stats['quitados'] += 1
-                    self.notes.append('quitado (el escenario no lo tiene): %s' % self._lab(path, k))
-                    continue
-                children.append((k, copy.deepcopy(tc)))
-                self.notes.append('el escenario quitó %s, pero el destino lo cambió: se conserva' % self._lab(path, k))
+            elif k in bkeys:     # the scenario removed it: stays removed even if the target changed it (a rebalanced
+                self.stats['quitados'] += 1          # cost must not bring back research the scenario deleted, EU1444)
+                self.notes.append('quitado (el escenario no lo tiene): %s' % self._lab(path, k))
+                continue
             else:                # new in the target
                 self.stats['nuevos_destino'] += 1
                 if not path or len(path) < 3:

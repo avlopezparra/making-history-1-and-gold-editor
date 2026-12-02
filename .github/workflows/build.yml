@@ -15,11 +15,12 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: python tools/build_exe.py
-      - name: Zip (MHEditor.<version>.zip + skill)
+      - name: Zip (MHEditor.<version>.zip + LLM guide)
         shell: powershell
         run: |
           $v = [regex]::Match((Get-Content tools/editor/i18n.js -Raw), "const VERSION = '([^']+)'").Groups[1].Value
           if (-not $v) { throw 'VERSION not found in tools/editor/i18n.js' }
+          Copy-Item -Recurse skill/making-history-modding MHEditor/LLM_GUIDE
           Copy-Item skill/making-history-modding/SKILL.md MHEditor/Making_History_1_and_Gold_Editing_Skill.md
           Copy-Item tools/data/NIFSKOPE-LICENSE.md MHEditor/NIFSKOPE-LICENSE.md
           Compress-Archive -Path MHEditor -DestinationPath "MHEditor.$v.zip"
@@ -31,4 +32,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: MHEditor.*.zip
-          body_path: CHANGELOG_4.0.md
+          body_path: CHANGELOG_4.1.md

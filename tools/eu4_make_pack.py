@@ -68,10 +68,10 @@ def background(P):
     hm_land = np.where(sea, nd.gaussian_filter(hm_land, 3), hm_land)
     del i
     deep = np.array([22, 42, 82], np.float32); shallow = np.array([62, 112, 160], np.float32)
-    L = np.array([-0.6, -0.6, 0.53]); L /= np.linalg.norm(L)
+    L = np.array([-0.6, -0.6, 0.53], np.float32); L /= np.linalg.norm(L)
     flat = L[2]
     out = np.zeros((Hd, Wd, 3), np.uint8)
-    STRIP, M = 512, 48
+    STRIP, M = 128, 40            # small strips: this runs with little free RAM
 
     def up(arr, scale, a, b):
         """Rows a..b of the output (UP x EU4 px) from arr (EU4 px / scale), bicubic."""
@@ -98,7 +98,7 @@ def background(P):
         land = 255 * (land / 255) ** 0.8 * 1.18 * np.clip(shade / 0.62, 0.45, 1.6)[..., None]
         t = np.clip((nd.gaussian_filter(up(hm, 1, a, b), 3) - 40) / 55, 0, 1)[..., None] ** 1.5
         water = deep + (shallow - deep) * t
-        din = nd.distance_transform_edt(lm > 0.5); dout = nd.distance_transform_edt(lm <= 0.5)
+        din = nd.distance_transform_edt(lm > 0.5).astype(np.float32); dout = nd.distance_transform_edt(lm <= 0.5).astype(np.float32)
         land *= (1 - 0.15 * np.exp(-din / 2.0))[..., None]
         water = water * (1 + 0.15 * np.exp(-dout / 8.0))[..., None]
         px = land * lm[..., None] + water * (1 - lm[..., None])

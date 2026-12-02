@@ -1527,6 +1527,7 @@ class Project:
                 report['errors'].append('%s: el polígono cubre toda %s (para cambiarle el nombre usa RegionRename de map.xml)' % (name, R[mother].name))
                 return
             pieces.append((part, mother))
+            mothers_area = {self.rname(mother): round(part.area, 6)}
             u_type = int(asg.get('u_type') or R[mother].u_type)
         else:
             under = owners(poly)
@@ -1555,12 +1556,18 @@ class Project:
         if slits and not asg.get('fill'):       # with «rellenar huecos» they are already in the pieces
             pieces += [(q, None) for q in slits]
         expected = sum(p.area for p, _ in pieces)
+        # population only from the land regions that really lose area (the dialog lists every region the drawing touches, also
+        # without «Cortar»), and with «solo de la región seleccionada» only from that one
+        only = asg.get('pop_only') if asg.get('pop_only') in mothers_area else None
+        pop_fractions = asg.get('pop_fractions')
+        if pop_fractions and not asg.get('sea'):
+            pop_fractions = {k: v for k, v in pop_fractions.items() if k in mothers_area and (not only or k == only)} or None
         idx = new_region.create_region(self.m, name, u_type)
         # mother with the scenarios' name (RegionRename of map.xml): with the regions.bin one it was not found when registering it
         created.append({'index': idx, 'name': name, 'text': text, 'mother': self.rname(mother) if mother is not None else None,
                         'mother_index': mother, 'owner': asg.get('owner'), 'controller': asg.get('controller'), 'u_type': u_type,
                         'terrain': asg.get('terrain'), 'sea': bool(asg.get('sea')),
-                        'pop_fractions': asg.get('pop_fractions'), 'expected_area': round(expected, 6),
+                        'pop_fractions': pop_fractions, 'pop_only': only, 'expected_area': round(expected, 6),
                         'historic': asg.get('historic'), 'population': asg.get('population'), 'city': asg.get('city'),
                         'nation': asg.get('nation'), 'equivalent': asg.get('equivalent'), 'mothers': mothers_area})
         got = Polygon()     # pieces without overlapping each other (a river or sea passing under the land gave the same piece twice
@@ -2303,6 +2310,8 @@ class Project:
                     else:
                         m.pop(scenario, None)
                     x['pais_por_escenario'] = m or None
+                    if x.get('controlador_por_escenario'):        # the controller chosen at creation went with the old owner
+                        x['controlador_por_escenario'] = {k: v for k, v in x['controlador_por_escenario'].items() if k != scenario} or None
                     hit = True
         if not hit:
             if not owner:
@@ -2336,6 +2345,7 @@ class Project:
     def log_change(self, report, new_pairs, centers, R, payload):
         """One entry per save, by region name: used to apply the change to other scenarios."""
         agg = {}
+        scen = None if payload.get('new_scenario') else payload.get('scenario')
         for t in report['transfers']:
             k = (t['from'], t['to'])
             agg[k] = agg.get(k, 0) + t['area']
@@ -2350,7 +2360,12 @@ class Project:
                                       'terreno': c.get('terrain'), 'mar': c.get('sea'),
                                       'poblacion': c.get('pop_fractions'), 'historicos': c.get('historic'),
                                       'poblacion_manual': c.get('population'), 'ciudad': c.get('city'), 'nacion': c.get('nation'), 'equivale': c.get('equivalent'),
-                                      'fraccion': c.get('fraccion'), 'area': c.get('area')} for c in report.get('new_regions', [])]}
+                                      'fraccion': c.get('fraccion'), 'area': c.get('area'), 'poblacion_solo': c.get('pop_only'),
+                                      # owner chosen with this scenario open: it is applied to it also if it gets the region later
+                                      # («Instalar», «Adecuar», «Pasar a…»); before it got the owner of the region it came from
+                                      'pais_por_escenario': {scen: c['owner']} if scen and c.get('owner') else None,
+                                      'controlador_por_escenario': {scen: c['controller']} if scen and c.get('owner') and c.get('controller') else None}
+                                     for c in report.get('new_regions', [])]}
         log = self.changelog()
         log.append(entry)
         changelog_keys.dump(log, self.changelog_path())

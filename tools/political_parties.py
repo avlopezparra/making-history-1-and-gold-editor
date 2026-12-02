@@ -94,14 +94,18 @@ def date_set(rules):
 
 
 # ------------------------------------------------------------------------------------------------ actions
+# strPlayer: without it «Can't find player while executing ActIncrementProperty/ActAlterProperty» and the turn sticks
+WHO = '<property name="strPlayer" inheritFrom="{Object:Single:Player}scratch.objPlayer.strName"/>'
+
+
 def inc(c, prop, d):
-    return ('<object type="ActIncrementProperty" name="objActions"><property name="nGOID" inheritFrom="%s.nGameObject"/>%s%s</object>'
-            % (V(c), P('strPropName', prop), P('nDelta', d))) if d else ''
+    return ('<object type="ActIncrementProperty" name="objActions">%s<property name="nGOID" inheritFrom="%s.nGameObject"/>%s%s</object>'
+            % (WHO, V(c), P('strPropName', prop), P('nDelta', d))) if d else ''
 
 
 def setp(c, prop, val):
-    return ('<object type="ActAlterProperty" name="objActions"><property name="nGOID" inheritFrom="%s.nGameObject"/>%s%s</object>'
-            % (V(c), P('strPropName', prop), P('strNewValue', val)))
+    return ('<object type="ActAlterProperty" name="objActions">%s<property name="nGOID" inheritFrom="%s.nGameObject"/>%s%s</object>'
+            % (WHO, V(c), P('strPropName', prop), P('strNewValue', val)))
 
 
 def shift(c, frm, to, d=1):

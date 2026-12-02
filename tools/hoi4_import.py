@@ -351,13 +351,13 @@ def convert(src, start, name, template=None, display=None, open_scenario=None, p
     return {'name': name, 'notes': notes, 'warnings': warns}
 
 
-def _fix_event_regions(s, pm, notes):
-    """The template's events name World regions (Muscovy, Lazio Umbria...): each one -> the WorldHOI4 land region under its centre."""
+def _fix_event_regions(s, pm, notes, pack=PACK):
+    """The template's events name World regions (Muscovy, Lazio Umbria...): each one -> the pack's land region under its centre."""
     import editor_core
     import scenario_events as E
     import scenario_layers as L
     from shapely.geometry import Point
-    prj = L.Projection.load(os.path.join(editor_core.MAPS, PACK))
+    prj = L.Projection.load(os.path.join(editor_core.MAPS, pack))
     if prj is None or not os.path.exists(os.path.join(editor_core.MAPS, 'World', 'xml', 'regions.bin')):
         return
     world = L.pack_map('World')
@@ -373,7 +373,7 @@ def _fix_event_regions(s, pm, notes):
             done[r] = min(land, key=lambda x: pm.geom(x).distance(pt))
         E.fix_event_region(s, s.s.eid(o), n, r, 'replace', done[r])
     if done:
-        notes.append('regiones de los eventos cambiadas por las de WorldHOI4: %s' % ', '.join('%s → %s' % kv for kv in sorted(done.items())))
+        notes.append('regiones de los eventos cambiadas por las de %s: %s' % (pack, ', '.join('%s → %s' % kv for kv in sorted(done.items()))))
 
 
 def _safe(n):

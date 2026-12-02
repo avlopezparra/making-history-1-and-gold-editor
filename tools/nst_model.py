@@ -124,12 +124,13 @@ class Nst:
             else:
                 vref, gref = struct.unpack_from('<2I', self.body(s))
             V = self.vertices(vref)
-            if skin:
-                for sem, _, comps, _, size, off in V['attrs']:
+            if skin:    # weights (5) and bone indices (6) come in sets of 4 (set 0, 1...): all sets side by side
+                cols = {5: [], 6: []}
+                for sem, st, comps, _, size, off in sorted(V['attrs'], key=lambda a: a[1]):
                     if sem in (5, 6) and size == 16:
-                        a = V['raw'][:, off:off + 16].copy().view('<f4').reshape(-1, 4).astype(float)
-                        skin['W' if sem == 5 else 'J'] = a
-                skin['J'] = skin['J'].round().astype(int)
+                        cols[sem].append(V['raw'][:, off:off + 16].copy().view('<f4').reshape(-1, 4).astype(float))
+                skin['W'] = np.hstack(cols[5])
+                skin['J'] = np.hstack(cols[6]).round().astype(int)
                 V['skin'] = skin
             tris = []
             gb = self.body(gref)

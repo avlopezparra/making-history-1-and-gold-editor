@@ -248,6 +248,18 @@ def split_area(v, D):
     return list(out.values())
 
 
+WASTELAND = 'hole'      # 'hole' | 'merge' | 'keep' (see groups)
+HOLE = -3
+EU4_DIR = 'D:/SteamLibrary/steamapps/common/Europa Universalis IV'
+
+
+def wasteland(D):
+    """EU4 impassable provinces (map/climate.txt «impassable = { ... }»)."""
+    t = open(os.path.join(D.get('eu4', EU4_DIR), 'map', 'climate.txt'), encoding='latin-1').read()
+    m = re.search(r'impassable\s*=\s*\{([^}]*)\}', re.sub(r'#.*', '', t))
+    return {int(x) for x in re.findall(r'\d+', m.group(1))} if m else set()
+
+
 def groups(D):
     """Raster of region ids: land province id; sea areas SEA0+i; lakes (connected lake provinces, >= LAKE_KEEP) LAKE0+i.
     Smaller lakes and pixels of sea provinces outside any area take their neighbours' ids. Returns (R, {id: name})."""
@@ -279,8 +291,16 @@ def groups(D):
             R[m] = LAKE0 + c
         else:
             R[m] = -1
+    # EU4 impassable land (Sahara, Himalaya, Siberian tundra...) is not a region: 'merge' gives its pixels to the nearest neighbours,
+    # 'hole' leaves it outside every region (HOLE label, dropped in main), 'keep' makes each one a region as in EU4's province map
+    waste = np.isin(lab, list(wasteland(D))) & (R == lab) if WASTELAND != 'keep' else None
+    if waste is not None:
+        R[waste] = -1
     i = nd.distance_transform_edt(R == -1, return_distances=False, return_indices=True)
-    return R[i[0], i[1]], info
+    R = R[i[0], i[1]]
+    if WASTELAND == 'hole':
+        R[waste] = HOLE
+    return R, info
 
 
 def _runs(diff, a, b):
@@ -396,6 +416,7 @@ def main():
     print('SVG -> real lon/lat fit IoU %.3f' % fit_real(states, a.out)['iou'], flush=True)
     R, info = groups(D)
     res = regions(R, border_lines(R))
+    res.pop(HOLE, None)                 # wasteland holes: land on the background, but no region
     names = names_for(res, info, prov_names(a.eu4), D)
     print('%d land provinces, %d seas, %d lakes' % (sum(1 for k in res if k not in info), sum(1 for k in res if SEA0 <= k < LAKE0),
                                                      sum(1 for k in res if k >= LAKE0)), flush=True)

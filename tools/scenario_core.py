@@ -331,6 +331,21 @@ class Store:
                         paths.append(tp)
         return paths, notes
 
+    def backup(self, path, stamp):
+        """Copy of the file on disk before it is rewritten (also for writes outside save); returns its relative path."""
+        # test copies (--escenarios) outside the game: the backup hangs from their folder
+        in_game = os.path.normcase(path).startswith(os.path.normcase(os.path.abspath(GAME)) + os.sep)
+        rel = os.path.relpath(path, GAME if in_game else os.path.dirname(os.path.abspath(SCEN_ROOT)))
+        if BACKUPS and os.path.exists(path):
+            orig = os.path.join(BACKUP_ROOT, 'archivos_originales', rel)
+            if not os.path.exists(orig):
+                os.makedirs(os.path.dirname(orig), exist_ok=True)
+                shutil.copy2(path, orig)       # the game's original, only the first time
+            hist = os.path.join(BACKUP_ROOT, 'historial', stamp, rel)
+            os.makedirs(os.path.dirname(hist), exist_ok=True)
+            shutil.copy2(path, hist)           # la version anterior a este guardado
+        return rel
+
     def save(self, paths=None, scenario=None):
         written = []
         stamp = time.strftime('%Y%m%d-%H%M%S')
@@ -338,17 +353,7 @@ class Store:
         for path in sorted(paths):
             if path not in self.dirty:
                 continue
-            # test copies (--escenarios) outside the game: the backup hangs from their folder
-            in_game = os.path.normcase(path).startswith(os.path.normcase(os.path.abspath(GAME)) + os.sep)
-            rel = os.path.relpath(path, GAME if in_game else os.path.dirname(os.path.abspath(SCEN_ROOT)))
-            if BACKUPS and os.path.exists(path):
-                orig = os.path.join(BACKUP_ROOT, 'archivos_originales', rel)
-                if not os.path.exists(orig):
-                    os.makedirs(os.path.dirname(orig), exist_ok=True)
-                    shutil.copy2(path, orig)       # the game's original, only the first time
-                hist = os.path.join(BACKUP_ROOT, 'historial', stamp, rel)
-                os.makedirs(os.path.dirname(hist), exist_ok=True)
-                shutil.copy2(path, hist)           # la version anterior a este guardado
+            rel = self.backup(path, stamp)
             raw = open(path, 'rb').read() if os.path.exists(path) else b'\r\n'     # new file: CRLF like the game's
             crlf = b'\r\n' in raw[:4000]
             tree = self.docs[path]
@@ -1216,55 +1221,20 @@ class DocView(Scenario):
         return []
 
 
-WAR_EVENT = """<object type="ScriptedEventDef" name="objScriptedEventDefs">
-	<property name="strTypeLabel" value="{label}"/>
-	<property name="pathPlayer" value="{{Object:Single:Player}}scratch.objPlayer"/>
-	<object type="PlayerGenNames" name="objPlayerGen"><property name="strName" value="{att}"/></object>
-	<object type="TriggerEvalRandomChance" name="objTriggerEval">
-		<property name="nPercentChance" value="{pct}"/>
-		<object type="AccessorRuleSet" name="objConditions">
-			<property name="strDebugLabel" value="Date is {date} or later"/>
-			<property name="pathPlayer" value="{{Object:Single:Player}}scratch.objPlayer"/>
-			<object type="AccessorGetCurrentDate" name="objAccessors"><property name="pathOutput" value="{{Date:Single}}scratch.dateGameDate"/></object>
-			<object type="RuleDefExpression" name="objRules"><property name="expRession" value="{{Date:Single}}scratch.dateGameDate GTE {date}"/></object>
-		</object>
-		<object type="AccessorRuleSet" name="objConditions">
-			<property name="strDebugLabel" value="Both countries exist and are not at war"/>
-			<property name="pathPlayer" value="{{Object:Single:Player}}scratch.objPlayer"/>
-			<object type="AccessorGetCountry" name="objAccessors"><property name="pathOutput" value="{{Object:Single:Country}}scratch.objCountryAttacker"/><property name="strCountry" value="{att}"/></object>
-			<object type="AccessorGetCountry" name="objAccessors"><property name="pathOutput" value="{{Object:Single:Country}}scratch.objCountryTarget"/><property name="strCountry" value="{tgt}"/></object>
-			<object type="RuleDefExpression" name="objRules"><property name="expRession" value="exists({{Object:Single:Country}}scratch.objCountryAttacker)"/></object>
-			<object type="RuleDefExpression" name="objRules"><property name="expRession" value="exists({{Object:Single:Country}}scratch.objCountryTarget)"/></object>
-			<object type="AccessorIsAtWar" name="objAccessors"><property name="pathOutput" value="{{bool:Single}}scratch.bAlreadyAtWar"/><property name="nCountryID" inheritFrom="{{Object:Single:Country}}scratch.objCountryAttacker.nCountryID"/><property name="nEnemyCountryID" inheritFrom="{{Object:Single:Country}}scratch.objCountryTarget.nCountryID"/></object>
-			<object type="RuleDefExpression" name="objRules"><property name="expRession" value="!{{bool:Single}}scratch.bAlreadyAtWar"/></object>
-		</object>
-	</object>
-	<object type="CustomEffectDefActions" name="objEffects">
-		<property name="strLabel" value="{att} declares war on {tgt}"/>
-		<object type="ActProposeDeclareWar" name="objActions"><property name="strPlayer" value="{att}"/><property name="strFromCountry" value="{att}"/><property name="strToCountry" value="{tgt}"/></object>
-	</object>
-	<object type="ArgumentList" name="objArgLists"><property name="strName" value="Display Data"/></object>
-</object>"""
-
-
 def create_war_event(scen, attacker, target, date, pct=80):
-    """Adds an event to the scenario's sharedDataEvents.xml: 'attacker' declares war on 'target' from 'date'
-    (MM/DD/YYYY) with 'pct' % per turn. Creates the file and registers it in scenario.xml if missing."""
+    """'attacker' declares war on 'target' from 'date' (MM/DD/YYYY) with 'pct' % per turn. Built as an event with a
+    one-button window (TriggerEvalUntilAnsweredPlayerDecision), like the Events tab war template: the old
+    TriggerEvalRandomChance event was evaluated every turn and declared the war again after each peace."""
     countries = scen.countries()
     for c in (attacker, target):
         if c not in countries:
             raise ValueError('no existe el país «%s»' % c)
     if not re.match(r'^\d{2}/\d{2}/\d{4}$', date):
         raise ValueError('fecha no válida (MM/DD/AAAA)')
-    st = scen.s
-    path, notes = _events_doc(scen)
-    root = st.docs[path].getroot()
-    shared = next(o for o in root.iter('object') if o.get('type') == 'MESharedData')
     label = 'MOD_%sWarOn%s_%s' % (re.sub(r'\W', '', attacker), re.sub(r'\W', '', target), date.replace('/', ''))
-    ev = ET.fromstring(WAR_EVENT.format(label=label, att=attacker, tgt=target, date=date, pct=int(pct)))
-    st.attach(ev, shared, path=path)
-    notes.append('evento %s añadido' % label)
-    return st.eid(ev), notes
+    return _ev().create_decision(scen, attacker, '%s declares war on %s' % (attacker, target), '',
+                                 [{'title': 'Declare war', 'desc': '', 'effects': [{'type': 'war', 'from': attacker, 'to': target}]}],
+                                 {'date': date}, int(pct), label=label)
 
 
 def _events_doc(scen):
@@ -1315,7 +1285,7 @@ EMBARGO_EVENT = """<object type="ScriptedEventDef" name="objScriptedEventDefs">
 	</object>
 	<object type="CustomEffectDefActions" name="objEffects">
 		<property name="strLabel" value="{org} embargoes {tgt}"/>
-		<object type="ActSetTradeRelations" name="objActions"><property name="strCountry" value="{tgt}"/><property name="eTradeRelations" value="TRADE_RELATIONS_EMBARGOED"/></object>
+		<object type="ActSetTradeRelations" name="objActions"><property name="strPlayer" value="{org}"/><property name="strCountry" value="{tgt}"/><property name="eTradeRelations" value="TRADE_RELATIONS_EMBARGOED"/></object>
 	</object>
 	<object type="ArgumentList" name="objArgLists"><property name="strName" value="Display Data"/></object>
 </object>"""

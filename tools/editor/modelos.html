@@ -92,7 +92,8 @@
       <h3>Importar modelo (malla y huesos)</h3>
       <div class="muted">.glb / .gltf / .obj / .nif / .blend (necesita Blender instalado), o .zip con .obj + .mtl + texturas. El modelo elegido es la plantilla: se conservan sus nodos (Turret, AnimNull…), animaciones (.kf) y las formas de la lista «Conservar».
         Las mallas con el nombre de un nodo de la plantilla (o hijas de él en el glTF) van bajo ese nodo; las de piel se atan a los huesos del mismo nombre.</div>
-      <div class="row"><input type="file" id="imFile" accept=".glb,.gltf,.obj,.zip,.nif,.blend"></div>
+      <div class="row"><input type="file" id="imFile" multiple accept=".glb,.gltf,.obj,.zip,.nif,.blend,.mtl,.bin,.png,.jpg,.jpeg,.tga,.bmp"></div>
+      <div class="muted">Con .obj o .gltf elige a la vez (Ctrl+clic) el modelo y sus archivos: .mtl, .bin y las texturas. Si no, se importa sin texturas.</div>
       <div class="row">Ejes del .nif <select id="imAxes"><option value="mh">como Making History (Y arriba)</option><option value="zup_y">Z arriba, frente +Y (Blender)</option></select></div>
       <div class="row">Conservar <input type="text" id="imKeep" value="NationLogo, Frame, Wake, Shadow" style="flex:1"></div>
       <label class="row"><input type="checkbox" id="imFit" checked> Mismo tamaño que el modelo de la plantilla</label>
@@ -102,7 +103,7 @@
     <div class="sec">
       <h3>Vínculo con la unidad</h3>
       <div class="muted">Al guardar, el .nif va a <i>&lt;escenario&gt;/ui/art/3D/Custom/&lt;Sprite&gt;.nif</i> (con su .kf) y el Sprite apunta ahí. El juego busca esa ruta primero en el escenario.
-        Falta guardar el SpriteLib del escenario:</div>
+        «Guardar en el escenario y vincular» ya guarda también el SpriteLib; este botón solo hace falta si quedó algún cambio pendiente:</div>
       <div class="row"><button class="btn primary" id="lnSave" disabled>Guardar SpriteLib</button></div>
     </div>
   </div>
@@ -203,7 +204,8 @@ async function open(row) {
   if (row.model === 'missing') return msg(`Falta el .nif: ${row.nif}`, true);
   try {
     const [info, glb] = await Promise.all([api('/api/model/info?path=' + encodeURIComponent(row.nif)),
-      fetch('/api/model/glb?path=' + encodeURIComponent(row.nif)).then(r => r.arrayBuffer())]);
+      fetch('/api/model/glb?path=' + encodeURIComponent(row.nif)).then(async r => {   // an unreadable .nif answers with a JSON error
+        if ((r.headers.get('Content-Type') || '').includes('json')) throw new Error((await r.json()).error); return r.arrayBuffer(); })]);
     if (request !== M.request) return;
     M.info = info; await window.showGlb(glb);
     if (request !== M.request) return;
@@ -235,19 +237,28 @@ $('#txFile').onchange = async e => {
   if (request !== M.request) return;
   try { const r = await api('/api/scen/model_texture', { name: $('#scen').value, path: M.cur.nif, block: M.tex, png: M.texImg }); if (request !== M.request) return; await window.showGlbB64(r.glb);
     if (request !== M.request) return;
-    $('#txSave').disabled = false; msg('Vista previa con la textura nueva. «Guardar en el escenario y vincular» para usarla en el juego.'); }
+    $('#txSave').disabled = false; msg([...(r.notes || []), 'Vista previa con la textura nueva. «Guardar en el escenario y vincular» para usarla en el juego.'].join('\n')); }
   catch (er) { msg(er.message, true); }
 };
 async function saved(r) {
-  msg(r.notes.join('\n')); $('#lnSave').disabled = !r.dirty.some(x => x.startsWith('SpriteLib'));
-  const cur = M.cur.id; await loadList(); const row = M.rows.find(x => x.id === cur); if (row) open(row);
+  // the Sprite may now be the scenario's own copy (new DisplayLibraries): r.sprite_id, else the same name
+  const cur = r.sprite_id || M.cur.id, nm = M.cur.name; await loadList(); const row = M.rows.find(x => x.id === cur) || M.rows.find(x => x.name === nm); if (row) await open(row);
+  msg(r.notes.join('\n')); $('#lnSave').disabled = !r.dirty.some(x => x.startsWith('SpriteLib'));   // after open(), which clears the message
 }
 $('#txSave').onclick = async () => {
   if (!confirm(`¿Guardar el modelo con la textura nueva en el escenario «${$('#scen').value}» y vincularlo a «${M.cur.name}»?`)) return;
   try { saved(await api('/api/scen/model_texture', { name: $('#scen').value, path: M.cur.nif, block: M.tex, png: M.texImg, sprite_id: M.cur.id })); } catch (e) { msg(e.message, true); }
 };
-$('#imFile').onchange = async e => { const f = e.target.files[0]; M.imData = f ? { b64: await readFile(f), ext: f.name.split('.').pop().toLowerCase() } : null; };
-const imBody = extra => ({ name: $('#scen').value, template: M.cur.nif, file: M.imData.b64, ext: M.imData.ext, keep: $('#imKeep').value.split(',').map(s => s.trim()).filter(Boolean),
+$('#imFile').onchange = async e => {
+  // the model plus its side files (.mtl, .bin, textures) chosen together
+  const fs = [...e.target.files], ext = f => f.name.split('.').pop().toLowerCase();
+  const main = fs.find(f => ['glb', 'gltf', 'obj', 'zip', 'nif', 'blend'].includes(ext(f)));
+  if (!main) { M.imData = null; return fs.length && msg('Elige también el archivo del modelo (.glb, .gltf, .obj, .zip, .nif o .blend).', true); }
+  const extra = {};
+  for (const f of fs) if (f !== main) extra[f.name] = await readFile(f);
+  M.imData = { b64: await readFile(main), ext: ext(main), extra };
+};
+const imBody = extra => ({ name: $('#scen').value, template: M.cur.nif, file: M.imData.b64, ext: M.imData.ext, extra: M.imData.extra, keep: $('#imKeep').value.split(',').map(s => s.trim()).filter(Boolean),
   fit: $('#imFit').checked, parent: $('#imParent').value.trim(), axes: $('#imAxes').value, ...extra });
 $('#imPrev').onclick = async () => {
   const request = M.request;

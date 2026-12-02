@@ -41,6 +41,10 @@ def meshes(nst_path, textures_dir=None):
                    for k in MODE_TREES)
     out = [m for m in s['meshes'] if not any(k.lower() in m['name'].lower() for k in SKIP) and not mode_part(m)]
     for m in out:
+        # shape and texture names: «German_Infantry1|lambert205SG9» -> plain characters, named after the TGW texture
+        # (import_meshes names the embedded texture <mesh name>.tga; the game may key textures by that name)
+        m['name'] = re.sub(r'[^A-Za-z0-9_\-]', '_', '%s_%s' % (os.path.splitext(os.path.basename(nst_path))[0], m['texture'])
+                           if m['skin'] and m['texture'] else m['name'])
         if m['image'] is None:
             from PIL import Image
             m['image'] = Image.new('RGBA', (8, 8), (130, 130, 130, 255))
@@ -78,9 +82,32 @@ def convert(nst_path, template_nif, out_nif, turn=False):
             m['world'] = np.r_[np.c_[np.eye(3), d], [[0, 0, 0, 1]]] @ m['world']
     rep = M.import_meshes(n, ms, fit=True)
     rep['attachments'] = M.fit_attachments(n)
+    rep['alpha'] = add_alpha(n)
     os.makedirs(os.path.dirname(out_nif) or '.', exist_ok=True)
     n.save(out_nif)
     return rep
+
+
+def add_alpha(n):
+    """Rigid shapes whose texture has an alpha channel (e.g. the spinning propeller disc) get the template's
+    NiAlphaProperty (a new one if it has none); without it the game draws them opaque. Returns how many."""
+    kind = lambda r: n.blocks[r]['_type'] if r >= 0 else None
+    alpha = next((i for i, b in enumerate(n.blocks) if b['_type'] == 'NiAlphaProperty'), -1)
+    done = 0
+    for b in n.blocks:
+        if b['_type'] != 'NiTriShape' or b.get('Skin Instance', -1) >= 0 or any(kind(p) == 'NiAlphaProperty' for p in b['Properties']):
+            continue
+        tp = next((n.blocks[p] for p in b['Properties'] if kind(p) == 'NiTexturingProperty'), None)
+        src = tp['Base Texture']['Source'] if tp and tp.get('Has Base Texture') else -1
+        pix = n.blocks[src].get('Pixel Data', -1) if src >= 0 else -1
+        if pix < 0 or n.blocks[pix].get('Bits Per Pixel') != 32:
+            continue
+        if alpha < 0:
+            alpha = n.add({'_type': 'NiAlphaProperty', **M._empty_net(''), 'Flags': 237, 'Threshold': 0})
+        b['Properties'] = b['Properties'] + [alpha]
+        b['Num Properties'] = len(b['Properties'])
+        done += 1
+    return done
 
 
 def animations(modules, model):
@@ -110,11 +137,13 @@ def _node(proto, name, mat):
 
 def build_skeleton(n, sc, root_joint='NewRig'):
     """Replaces the MH1 skeleton and meshes under «<Unit> NonAccum» with the TGW joints. -> {joint: (J, J_Base, deepest) names}"""
-    def nonaccum():
-        return next(i for i, b in enumerate(n.blocks) if b['_type'] == 'NiNode' and M.name(b).endswith('NonAccum'))
-    n.blocks[nonaccum()]['Children'] = []
-    n.compact()     # drop the MH1 skeleton now: the skin binds bones by name and must not find the old nodes
-    acc = nonaccum()
+    acc = next(i for i, b in enumerate(n.blocks) if b['_type'] == 'NiNode' and M.name(b).endswith('NonAccum'))
+    # the MH1 skeleton leaves the tree and its nodes get another name (the skin binds bones by name); the MH1 shape stays
+    # for now: import_meshes copies its properties (material, specular, vertex colors) and then removes it
+    for b in n.blocks:
+        if b['_type'] == 'NiNode' and b is not n.blocks[acc] and not M.name(b).startswith(('SceneNode', 'Infantry')):
+            b['Name'] = N.set_string('__mh1_' + M.name(b))
+    n.blocks[acc]['Children'] = [c for c in n.blocks[acc]['Children'] if c >= 0 and n.blocks[c]['_type'] != 'NiNode']
     proto = n.blocks[acc]
     kids = {}
     for j, p in sc['parents'].items():
@@ -152,8 +181,19 @@ def convert_skinned(nst_path, template_nif, out_nif, modules=TGW_MODULES, templa
     bad = [j for j in joints if not _euler_ok(sc['stacks'].get(j, []))]
     for m in ms:    # the skin binds to the deepest node of each joint (its full Maya matrix)
         m['skin']['joints'] = [joints[j][2] for j in m['skin']['joints']]
-        _four_bones(m['skin'], m['tris'])
-    rep = M.import_meshes(n, ms, keep=('__none__',))
+    # one shape and one texture, like MH1's infantry: its skin partitions then always have 4 bones (partitions with fewer
+    # bones than weights per vertex crashed MH1 in D3D9)
+    one = merge_skinned(ms, os.path.splitext(os.path.basename(nst_path))[0])
+    _four_bones(one['skin'], one['tris'])
+    # pixel format signature of the template's own textures: the one import_meshes writes (from other .nif) makes the
+    # infantry render as a red-yellow gradient in game
+    sig = {b['Bits Per Pixel']: b['Old Fast Compare'] for b in n.blocks if b['_type'] == 'NiPixelData'}
+    rep = M.import_meshes(n, [one], keep=('__none__',))
+    for b in n.blocks:
+        if b['_type'] == 'NiTriShapeData':
+            b['Consistency Flags'] = 32768     # as MH1's skinned infantry
+        if b['_type'] == 'NiPixelData' and b['Bits Per Pixel'] in sig:
+            b['Old Fast Compare'] = sig[b['Bits Per Pixel']]
     os.makedirs(os.path.dirname(out_nif) or '.', exist_ok=True)
     n.save(out_nif)
     rep['joints'] = len(joints)
@@ -165,9 +205,84 @@ def convert_skinned(nst_path, template_nif, out_nif, modules=TGW_MODULES, templa
     return rep
 
 
+def merge_skinned(ms, name, max_size=1024):
+    """Skinned meshes -> one mesh with one texture atlas. Each piece's texture is tiled as many times as its UVs span
+    (TGW repeats textures: UVs from -1 to 3), the tiles are packed in shelves and the UVs remapped."""
+    from PIL import Image
+    pieces = []
+    for m in ms:
+        uv = m['uv'] if m['uv'] is not None else np.zeros((len(m['pos']), 2))
+        u0, v0 = np.floor(uv.min(0) + 1e-4)
+        nu, nv = [max(1, int(np.ceil(x - 1e-4)) - int(y)) for x, y in zip(uv.max(0), (u0, v0))]
+        nu, nv = min(nu, 4), min(nv, 4)
+        img = m['image'].convert('RGBA')
+        w, h = img.size
+        tiled = Image.new('RGBA', (w * nu, h * nv))
+        for a in range(nu):
+            for b in range(nv):
+                tiled.paste(img, (a * w, b * h))
+        pieces.append((m, uv, u0, v0, nu, nv, tiled))
+    # shelf packing, tallest first; shrink everything until it fits max_size
+    scale = 1.0
+    while True:
+        order = sorted(range(len(pieces)), key=lambda i: -pieces[i][6].size[1])
+        x = y = shelf = 0
+        place, W = {}, max_size
+        for i in order:
+            tw, th = [max(1, int(s * scale)) for s in pieces[i][6].size]
+            if x + tw > W:
+                x, y, shelf = 0, y + shelf + 2, 0
+            place[i] = (x, y, tw, th)
+            x, shelf = x + tw + 2, max(shelf, th)
+        if y + shelf <= max_size and all(tw <= W for _, _, tw, _ in place.values()):
+            break
+        scale *= 0.8
+    H = 1 << max(2, int(np.ceil(np.log2(max(y + shelf, 4)))))
+    atlas = Image.new('RGBA', (max_size, H), (128, 128, 128, 255))
+    pos, nor, uvs, tris, Js, Ws, joints, ibm, jw = [], [], [], [], [], [], [], [], []
+    off = 0
+    for i, (m, uv, u0, v0, nu, nv, tiled) in enumerate(pieces):
+        px, py, tw, th = place[i]
+        atlas.paste(tiled.resize((tw, th), Image.LANCZOS), (px, py))
+        uvs.append(np.c_[(px + (uv[:, 0] - u0) / nu * tw) / max_size, (py + (uv[:, 1] - v0) / nv * th) / H])
+        pos.append(m['pos'])
+        nor.append(m['nor'] if m['nor'] is not None else np.zeros_like(m['pos']))
+        tris.append(m['tris'] + off)
+        off += len(m['pos'])
+        sk = m['skin']
+        gi = []
+        for k, j in enumerate(sk['joints']):
+            if j not in joints:
+                joints.append(j)
+                ibm.append(sk['ibm'][k])
+                jw.append(sk['joint_world'][k])
+            gi.append(joints.index(j))
+        Js.append(np.array(gi)[sk['J']])
+        Ws.append(sk['W'])
+    k = max(a.shape[1] for a in Ws)
+    pad = lambda a: np.pad(a, ((0, 0), (0, k - a.shape[1])))
+    return {'name': re.sub(r'[^A-Za-z0-9_\-]', '_', name), 'parent_names': [], 'world': np.eye(4), 'pos': np.vstack(pos),
+            'nor': np.vstack(nor), 'uv': np.vstack(uvs), 'tris': np.vstack(tris).astype(np.uint32), 'image': atlas,
+            'skin': {'joints': joints, 'ibm': ibm, 'joint_world': jw, 'J': np.vstack([pad(a) for a in Js]),
+                     'W': np.vstack([pad(a) for a in Ws])}}
+
+
 def _four_bones(sk, tris):
-    """Gamebryo skin partitions hold 4 bones: a triangle touching more keeps its 4 strongest (weights renormalized)."""
-    J, W = sk['J'], sk['W'].copy()
+    """Gamebryo skin partitions hold 4 bones: each vertex keeps its 4 strongest influences, a triangle touching more than
+    4 bones keeps its 4 strongest (weights renormalized), and bones left without vertices are dropped (they crash MH1)."""
+    o = np.argsort(-sk['W'], axis=1)[:, :4]
+    J, W = np.take_along_axis(sk['J'], o, 1).copy(), np.take_along_axis(sk['W'], o, 1).copy()
+    W /= np.maximum(W.sum(1, keepdims=True), 1e-9)
+    _four_bones_tris(J, W, tris)
+    used = sorted({int(j) for j, w in zip(J.ravel(), W.ravel()) if w > 0})
+    remap = {b: i for i, b in enumerate(used)}
+    sk['J'] = np.vectorize(lambda b: remap.get(int(b), 0))(J)
+    sk['W'] = W
+    for k in ('joints', 'ibm', 'joint_world'):
+        sk[k] = [sk[k][b] for b in used]
+
+
+def _four_bones_tris(J, W, tris):
     for t in tris:
         tot = {}
         for v in t:
@@ -184,7 +299,6 @@ def _four_bones(sk, tris):
                 continue
             W[v] = np.where(keep, W[v], 0)
             W[v] /= W[v].sum()
-    sk['W'] = W
 
 
 def _clip_tracks(clip):
@@ -309,9 +423,18 @@ SPRITE_FILES = ('SpriteLibLandUnits.xml', 'SpriteLibAirUnits.xml', 'SpriteLibSea
 _SPRITE = r'<object type="Sprite" name="objSprites">\s*<property name="strName" value="%s"/>\s*<property name="fileName" value="([^"]+)"/>'
 
 
+_MAPPINGS = {}
+
+
+def _mappings(modules):
+    if modules not in _MAPPINGS:
+        _MAPPINGS[modules] = open(os.path.join(modules, MAPPINGS), encoding='utf-8', errors='replace').read()
+    return _MAPPINGS[modules]
+
+
 def model_for(modules, tmpl, cset):
     """TGW / SWW model for unit template sd.<tmpl> of a country set (the Generic one if the set has none), or None."""
-    t = open(os.path.join(modules, MAPPINGS), encoding='utf-8', errors='replace').read()
+    t = _mappings(modules)
     for s in (cset, 'Generic'):
         m = re.search(r'tmplUnit="sd\.%s" eCountrySet="%s" base="([^"]+)"' % (re.escape(tmpl), re.escape(s)), t)
         if m and os.path.isfile(os.path.join(modules, MODELS, m.group(1) + '.nst')):
@@ -345,16 +468,9 @@ def install(scen_dir, modules=TGW_MODULES, progress=None):
     tick = progress or (lambda pct, msg: None)
     dl = os.path.join(scen_dir, 'DisplayLibraries')
     notes = []
-    if not os.path.isfile(os.path.join(dl, 'SpriteLibraries.xml')):
-        os.makedirs(dl, exist_ok=True)
-        src = os.path.join(GAME_SYS, 'DisplayLibraries')
-        for root, _, files in os.walk(src):
-            for f in files:
-                if f.lower().endswith('.xml'):
-                    shutil.copy2(os.path.join(root, f), os.path.join(dl, f))
-        notes.append('DisplayLibraries copiadas del juego')
+    notes += own_display_libraries(scen_dir)
     out3d = os.path.join(scen_dir, 'ui', 'art', '3D', 'TGW')
-    rows = plan(modules, dl)
+    rows = plan(modules)    # MH1 templates from the game's own libraries (the scenario's may already point to TGW)
     done = {}
     for k, (sprite, rel, model, skinned) in enumerate(rows):
         tick(5 + 90 * k // max(len(rows), 1), 'Modelo %s' % model)
@@ -373,6 +489,38 @@ def install(scen_dir, modules=TGW_MODULES, progress=None):
         if done[model]:
             _point_sprite(dl, sprite, model, skinned)
     notes.append('%d sprites con modelo TGW (%d modelos)' % (sum(done[m] for _, _, m, _ in rows), sum(done.values())))
+    return notes
+
+
+def own_display_libraries(scen_dir, game_sys=None):
+    """The scenario uses its own sprite library and sprite map, laid out like the scenarios that ship models (Deadlock,
+    TMW Reloaded): DisplayLibraries/SpriteLibraries.xml (= game SpriteLibraries/World.xml), SpriteMaps.xml
+    (= SpriteMaps/World.xml) and the files both include, and scenario.xml with empty strSpriteLibName / strSpriteMapName.
+    The game's two World.xml must not land on the same name (it then keeps the game's library).
+    game_sys: «Modern Europe/system» of the game to copy from (default MH1; the model editor passes the current game's)."""
+    import shutil
+    dl = os.path.join(scen_dir, 'DisplayLibraries')
+    src = os.path.join(game_sys or GAME_SYS, 'DisplayLibraries')
+    notes = []
+    os.makedirs(dl, exist_ok=True)
+    for sub, index in (('SpriteLibraries', 'SpriteLibraries.xml'), ('SpriteMaps', 'SpriteMaps.xml')):
+        if os.path.isfile(os.path.join(dl, index)):
+            continue
+        for f in os.listdir(os.path.join(src, sub)):
+            dst = os.path.join(dl, index if f == 'World.xml' else f)
+            if f.lower().endswith('.xml') and not os.path.isfile(dst):
+                shutil.copy2(os.path.join(src, sub, f), dst)
+        notes.append('%s del juego copiada al escenario' % index)
+    sp = os.path.join(scen_dir, 'scenario.xml')
+    if os.path.isfile(sp):
+        # bytes (no re-encoding) and temp file + replace: a failed write (full disk) must not truncate scenario.xml
+        t = open(sp, 'rb').read()
+        t2 = re.sub(rb'(<property name="str(?:SpriteLib|SpriteMap)Name" value=")[^"]*(")', rb'\1\2', t)
+        if t2 != t:
+            with open(sp + '.tmp', 'wb') as f:
+                f.write(t2)
+            os.replace(sp + '.tmp', sp)
+            notes.append('scenario.xml: usa su propia biblioteca de sprites')
     return notes
 
 

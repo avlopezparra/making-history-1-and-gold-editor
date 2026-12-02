@@ -195,7 +195,7 @@ def action_text(a, ctx):
         return '%s declara la guerra a %s' % (who or PLAYER, g('strToCountry'))
     if t == 'ActSetTradeRelations':
         rel = TRADE_ES.get(g('eTradeRelations') or 'TRADE_RELATIONS_NEUTRAL', g('eTradeRelations'))
-        return '%s pone %s a %s' % (PLAYER, rel, g('strCountry'))
+        return '%s pone %s a %s' % (P.get('strPlayer', (None,))[0] or PLAYER, rel, g('strCountry'))
     if t == 'ActSetCountryFlagName':
         return '%s cambia su bandera a %s' % (g('strCountryName'), g('strFlagName'))
     if t == 'ActSetCountryGov':
@@ -444,6 +444,8 @@ def describe(s, el):
                 src = _fires_on(e)
                 if src and ('ScriptedEventDef', src) in idx:
                     link(idx[('ScriptedEventDef', src)], 'evento de origen')
+        if not d['who']:                                  # create_decision puts the country on the trigger / source event, not on the decision
+            d['who'] = next((w for w in (_who(st.get(x['id'])) for x in d['links']) if w), '')
     if d.get('outcome') and d['who'] and ',' not in d['who'] and d['who'] != 'todos los países':
         d['outcome'] = [x.replace(PLAYER, d['who']) for x in d['outcome']]
     return d
@@ -736,6 +738,9 @@ def _action(spec, owner):
     """(action xml, countries that must exist, regions it needs, extra conditions)."""
     k = spec.get('type')
     g = lambda n, d=None: (spec.get(n) if spec.get(n) not in (None, '') else d)
+    if k in ('war', 'embargo', 'lift', 'pact', 'access') and not g('from', owner):
+        # strPlayer (the acting country) is required by these actions; an event «for all countries» has no own country
+        raise ValueError('elige el país que actúa (el evento no tiene un país propio)')
     if k == 'war':
         a, b = g('from', owner), g('to')
         # strPlayer = the proposing player: without it the treaty fails, the decision stays unanswered and the turn hangs
@@ -744,9 +749,10 @@ def _action(spec, owner):
                 [a, b], [], [_not_at_war_set(a, b)], '%s declares war on %s' % (a, b))
     if k in ('embargo', 'lift'):
         rel = 'TRADE_RELATIONS_EMBARGOED' if k == 'embargo' else 'TRADE_RELATIONS_NEUTRAL'
+        a = g('from', owner)
         # strPlayer = who embargoes: without it «CActSetTradeRelations::Execute - Couldn't find ID of player country» (1121, turn 2 lock)
-        return ('<object type="ActSetTradeRelations" name="objActions"><property name="strPlayer" value="%s"/><property name="strCountry" value="%s"/><property name="eTradeRelations" value="%s"/></object>' % (_x(owner), _x(g('to')), rel),
-                [g('to')], [], [], '%s %s %s' % (owner, 'embargoes' if k == 'embargo' else 'resumes trade with', g('to')))
+        return ('<object type="ActSetTradeRelations" name="objActions"><property name="strPlayer" value="%s"/><property name="strCountry" value="%s"/><property name="eTradeRelations" value="%s"/></object>' % (_x(a), _x(g('to')), rel),
+                [a, g('to')], [], [], '%s %s %s' % (a, 'embargoes' if k == 'embargo' else 'resumes trade with', g('to')))
     if k == 'gov':
         if not g('gov'):
             raise ValueError('elige la ideología')
@@ -779,6 +785,8 @@ def _action(spec, owner):
         return ('<object type="ActCountrySurrender" name="objActions"><property name="strLosingCountryName" value="%s"/><property name="strWinningCountryName" value="%s"/></object>' % (_x(g('loser')), _x(g('winner', owner))),
                 [g('loser'), g('winner', owner)], [], [], '%s annexes %s' % (g('winner', owner), g('loser')))
     if k == 'units':
+        if not g('region'):
+            raise ValueError('elige la región donde aparecen las unidades')
         return ('<object type="ActDevCreateUnits" name="objActions"><property name="strCountryName" value="%s"/><property name="strUnitTemplate" value="%s"/>'
                 '<property name="strRegionName" value="%s"/><property name="strUnitName" value="%s"/><property name="nNumUnits" value="%d"/></object>'
                 % (_x(g('country', owner)), _x(g('template')), _x(g('region')), _x(g('name', 'New Army')), int(g('n', 1))),
@@ -839,8 +847,8 @@ def _action(spec, owner):
         if not proj:
             raise ValueError('escribe el proyecto de investigación')
         if n in (None, '', '0', 0):
-            return ('<object type="ActDevCompleteResearchProject" name="objActions"><property name="strCountry" value="%s"/><property name="strProjectName" value="%s"/></object>'
-                    % (_x(c), _x(proj)), [c], [], [], '%s completes %s' % (c, proj))
+            # ActDevCompleteResearchProject is a debug action no official scenario uses (Validate M_DEV): points only
+            raise ValueError('escribe los puntos de investigación (+/−)')
         n = int(n)
         t = 'ActIncResearchProjectPoints' if n > 0 else 'ActDecResearchProjectPoints'
         return ('<object type="%s" name="objActions"><property name="strCountry" value="%s"/><property name="strProjectName" value="%s"/><property name="nAmount" value="%d"/></object>'
@@ -854,8 +862,9 @@ def _action(spec, owner):
     if k in ('pact', 'access'):
         a, b = g('from', owner), g('to')
         t = 'ActProposeDefensePact' if k == 'pact' else 'ActFormMilitaryAccess'
-        return ('<object type="%s" name="objActions"><property name="strPlayer" inheritFrom="{Object:Single:Player}scratch.objPlayer.strName"/>'
-                '<property name="strFromCountry" value="%s"/><property name="strToCountry" value="%s"/></object>' % (t, _x(a), _x(b)),
+        # strPlayer = the proposer (the event's player may be another country)
+        return ('<object type="%s" name="objActions"><property name="strPlayer" value="%s"/>'
+                '<property name="strFromCountry" value="%s"/><property name="strToCountry" value="%s"/></object>' % (t, _x(a), _x(a), _x(b)),
                 [a, b], [], [], ('%s proposes a defense pact to %s' if k == 'pact' else '%s gets military access from %s') % (a, b))
     if k == 'unpact':
         b = g('to')
@@ -902,15 +911,20 @@ def event_add(s, i, what, spec, choice=None):
     _t, te = _trigger(el, _ctx(el))
     cond_holder = te if te is not None else el            # where its conditions are (and the countries' variables)
     have = {prop(a, 'pathOutput') for a in cond_holder.iter('object') if a.get('type') == 'AccessorGetCountry'}
-    owner = (_who(el) or '').split(',')[0].strip() or None
-    if owner not in s.countries():                        # «all countries» or other text: no own country
+    owner = (describe(s, el)['who'] or '').strip() or None   # a decision takes its country from its source event
+    if owner not in s.countries():                        # «all countries», several countries or other text: no own country, ask
         owner = None
     xmls, notes = [], []
     if what == 'effect':
         xml, must, regs, extra, txt = _action(_cede(s, spec, owner), owner)
         if not xml:
             raise ValueError('ese efecto no hace nada')
-        need = [c for c in dict.fromkeys(x for x in must if x) if '{Object:Single:Country}scratch.objCountry' + _w(c) not in have]
+        for c in must:                                    # same checks as create_decision: no action with an empty or unknown country
+            if not c:
+                raise ValueError('falta un país en el efecto «%s»' % spec.get('type'))
+            if c not in s.countries():
+                raise ValueError('no existe el país «%s»' % c)
+        need =[c for c in dict.fromkeys(x for x in must if x) if '{Object:Single:Country}scratch.objCountry' + _w(c) not in have]
         if need:                                          # effects use the countries' variables: they are read in the conditions
             xmls.append(_country_set('%s exist' % ', '.join(need), need))
         if regs:

@@ -16,7 +16,8 @@ DELETED = {'nombre': 'name', 'absorbida_por': 'absorbed_by', 'mar': 'sea'}
 NEW = {'nombre': 'name', 'texto': 'text', 'madre': 'mother', 'pais': 'owner', 'tipo': 'type', 'controlador': 'controller', 'madres': 'mothers',
        'terreno': 'terrain', 'mar': 'sea', 'poblacion': 'population_fractions', 'historicos': 'historic_countries',
        'poblacion_manual': 'manual_population', 'ciudad': 'city', 'nacion': 'nation', 'equivale': 'equivalent', 'fraccion': 'fraction',
-       'poblacion_por_escenario': 'population_by_scenario', 'pais_por_escenario': 'owner_by_scenario'}
+       'poblacion_por_escenario': 'population_by_scenario', 'pais_por_escenario': 'owner_by_scenario',
+       'controlador_por_escenario': 'controller_by_scenario', 'poblacion_solo': 'population_only_from'}
 # (entry keys holding lists of objects) -> table of their keys
 LISTS = {'traspasos': TRANSFER, 'renombradas': RENAMED, 'canales': CHANNEL, 'regiones_eliminadas': DELETED, 'regiones_nuevas': NEW}
 

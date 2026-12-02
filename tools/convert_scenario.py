@@ -18,6 +18,11 @@ Follows janito's guide (https://steamcommunity.com/sharedfiles/filedetails/?id=2
    otherwise a color-to-color table from the scenarios in both games, otherwise a linear fit to those pairs.
 6. Infrastructure (optional, «auto»): TransportationLevel nCost and nMaintenanceCost / 10 in sharedData.xml if the
    scenario has much more population than the game's and the costs are not already lowered.
+7. Regionpack: ported if the target lacks it, or under «<pack> <juego>» if the target's has other regions.
+8. Load fixes (fix_load_issues) and a final self_check() against every way a conversion failed in the game; its
+   problems end the summary. The copy gets the output folder's name in scenario.xml/scenarioInfo.xml, and shared
+   data registered outside the folder that the target lacks is copied in. The scenario's own ui/UnitTemplateIconTable.xml and
+   ui/MediaPack.xml get the target's missing entries (Gold's new units' icons and research pictures).
 
 Usage: python convert_scenario.py "<carpeta escenario>" --a gold [--salida <carpeta>] [--colores] [--infra auto|si|no]
 """
@@ -90,6 +95,13 @@ def research_graph(path):
     return g
 
 
+def completed_by_default(path):
+    return {c.get('value') for o in ET.parse(path).getroot().iter('object')
+            if o.get('type', '').startswith('ResearchProj') and o.get('type') != 'ResearchProjectPreReq'
+            and any(c.get('name') == 'bCompletedByDefault' and (c.get('value') or '').lower() == 'true' for c in o)
+            for c in o if c.tag == 'property' and c.get('name') == 'strName'}
+
+
 def ancestors(g, names):
     out, stack = set(), list(names)
     while stack:
@@ -120,7 +132,19 @@ def fix_unit_upgrades(path, dst_game):
     return n
 
 
-PROJ_RE = re.compile(r'([ \t]*)<object type="ResearchProj(?!ectPreReq)\w*"[^>]*>\s*?<property name="strName" value="([^"]*)"\s*/>')
+PROJ_RE = re.compile(r'([ \t]*)<object type="ResearchProj(?!ectPreReq)\w*"[^>]*>')
+NAME_RE = re.compile(r'<property name="strName" value="([^"]*)"|<object\b|</object>')
+
+
+def projects(t):
+    """[(start of its line, end of the opening tag, indent, strName)] of the research projects in the text, wherever strName
+    sits among the project's own properties (the old pattern required it first and skipped the others silently)."""
+    out = []
+    for m in PROJ_RE.finditer(t):
+        n = NAME_RE.search(t, m.end())
+        if n and n.group(1) is not None:
+            out.append((m.start(), m.end(), m.group(1), n.group(1)))
+    return out
 
 
 def fix_default_prereqs(path):
@@ -128,26 +152,62 @@ def fix_default_prereqs(path):
     ("didn't ever have their pre-reqs met"). Happens when merging an MH1 scenario with new Gold prerequisites
     (LightBombers -> EarlyBombers). Returns the projects marked."""
     t = read(path)
-    root = ET.parse(path).getroot()
-    g, default = {}, set()
-    for o in root.iter('object'):
-        tp = o.get('type', '')
-        if tp.startswith('ResearchProj') and tp != 'ResearchProjectPreReq':
-            pr = {c.get('name'): c.get('value') for c in o if c.tag == 'property'}
-            if pr.get('strName'):
-                g[pr['strName']] = [c.get('value') for q in o if q.get('type') == 'ResearchProjectPreReq'
-                                    for c in q if c.get('name') == 'strProjectName']
-                if (pr.get('bCompletedByDefault') or '').lower() == 'true':
-                    default.add(pr['strName'])
+    g, default = research_graph(path), completed_by_default(path)
     need = sorted(p for p in ancestors(g, default) if p not in default and p in g)
     if not need:
         return []
     nl = '\r\n' if '\r\n' in t[:4000] else '\n'
-    for m in reversed(list(PROJ_RE.finditer(t))):
-        if m.group(2) in need:
-            t = t[:m.end()] + '%s%s\t<property name="bCompletedByDefault" value="true"/>' % (nl, m.group(1)) + t[m.end():]
+    for start, end, ind, nm in reversed(projects(t)):
+        if nm in need:      # after strName, as in the official files (other tools expect strName first)
+            k = t.index('>', t.index('name="strName" value="%s"' % nm, end)) + 1
+            t = t[:k] + '%s%s\t<property name="bCompletedByDefault" value="true"/>' % (nl, ind) + t[k:]
     write_text(path, t)
     return need
+
+
+def _obj_end(t, start):
+    """End of the <object> that opens at t[start] (nested objects included)."""
+    depth = 0
+    for m in re.finditer(r'<object\b[^>]*?(/?)>|</object>', t[start:]):
+        if m.group(0) == '</object>':
+            depth -= 1
+        elif not m.group(1):
+            depth += 1
+        if depth == 0:
+            return start + m.end()
+    return len(t)
+
+
+def prune_research(path, g_src_dflt, g_scen, g_dst_dflt):
+    """Projects the target game adds (EarlyBombers, MotorizedInfantry2...) that only make sense next to research the scenario
+    deleted (EU1444 has no aircraft or motorized branch) or whose prerequisites are gone: removed, so the scenario does not get
+    them back nor nations start with them. Returns the removed projects."""
+    g = research_graph(path)
+    deleted = {p for p in g_src_dflt if p not in g_scen}
+    new = {p for p in g if p not in g_src_dflt and p not in g_scen}
+    dependents = {}
+    for p, qs in g_dst_dflt.items():
+        for q in qs:
+            dependents.setdefault(q, set()).add(p)
+    drop = set()
+    changed = True
+    while changed:
+        changed = False
+        for p in sorted(new - drop):
+            near = set(g_dst_dflt.get(p, [])) | dependents.get(p, set())
+            gone = deleted | drop | {q for q in near if q not in g}
+            if any(q not in g or q in drop for q in g[p]) or (near and near <= gone):
+                drop.add(p)
+                changed = True
+    if not drop:
+        return []
+    t = read(path)
+    for start, end, ind, nm in reversed(projects(t)):
+        if nm in drop:
+            s = start - len(re.search(r'\r?\n?$', t[:start]).group(0))
+            t = t[:s] + t[_obj_end(t, start + len(ind)):]
+    write_text(path, t)
+    return sorted(drop)
 
 
 REF_RE = re.compile(r'([ \t]*)<object type="ResearchProjectInitRef"[^>]*>\s*?(?:(?!</object>).)*?</object>[ \t]*\r?\n?', re.S)
@@ -320,15 +380,32 @@ def scenario_files(scen_dir):
             yield os.path.relpath(os.path.join(root, f), scen_dir)
 
 
+def in_game(game, rel):
+    """A scenario path such as ../../ScenarioDefaults/x.xml as the game resolves it once installed in its scenarios folder."""
+    return os.path.normpath(os.path.join(gamepaths.scen_root(game), '_', rel))
+
+
 def registered_files(scen_dir):
     sx = os.path.join(scen_dir, 'scenario.xml')
     return re.findall(r'name="fileSharedData" value="([^"]*)"', read(sx)) if os.path.exists(sx) else []
 
 
-def convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra='auto', units_only=False,
-            complete_new=True, remove_partisan_event=True, skip_images=False, regionpack='auto', log=print, step=None):
-    """regionpack: 'auto' converts it if missing in the target; 'nuevo' always converts it under another name
-    («<pack> <juego>») and the scenario switches to it; 'no' leaves it alone."""
+def convert(src_dir, dst_game, out_dir=None, *args, **kw):
+    """regionpack: 'auto' converts it if missing in the target or if the target's has other regions; 'nuevo' always converts
+    it under another name («<pack> <juego>») and the scenario switches to it; 'no' leaves it alone.
+    A conversion that fails halfway removes its half-made folder (it blocked the next try: «ya existe»)."""
+    out = os.path.abspath(out_dir or os.path.join(gamepaths.scen_root(dst_game), os.path.basename(os.path.abspath(src_dir).rstrip('\\/'))))
+    existed = os.path.exists(out)
+    try:
+        return _convert(src_dir, dst_game, out_dir, *args, **kw)
+    except BaseException:
+        if not existed:
+            shutil.rmtree(out, ignore_errors=True)
+        raise
+
+
+def _convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra='auto', units_only=False,
+             complete_new=True, remove_partisan_event=True, skip_images=False, regionpack='auto', log=print, step=None):
     st = step or (lambda pct, label: None)     # progress for the editor's loading bar
     src_dir = os.path.abspath(src_dir)
     src_game = src_game or gamepaths.detect(src_dir)
@@ -357,12 +434,32 @@ def convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra=
             skipped['n'] += 1
             skipped['bytes'] += os.path.getsize(os.path.join(d, n))
         return out
+    pack0 = map_of(src_dir)
+    if pack0 and regionpack != 'no' and not any(os.path.isdir(os.path.join(gamepaths.maps_dir(g), pack0)) for g in (src_game, dst_game)):
+        raise ValueError('el regionpack %s del escenario no está instalado ni en %s ni en %s: el escenario no cargaría en ninguno'
+                         % (pack0, gamepaths.GAMES[src_game]['short'], gamepaths.GAMES[dst_game]['short']))
     st(2, 'Copiando el escenario')
     shutil.copytree(src_dir, out_dir, ignore=ignore)
     if skip_images:
         rep['notas'].append('sin imágenes: se omitieron %d imágenes de las subcarpetas (%.0f MB); el juego usará las suyas por defecto'
                             % (skipped['n'], skipped['bytes'] / 1e6))
     log('copiado a %s' % out_dir)
+    if os.path.basename(out_dir).lower() != name.lower():
+        # with the base's name the game menu shows both as one (the user started the old one, TMW 2026-10-28)
+        from scenario_layers import rename_copy
+        rename_copy(out_dir, os.path.basename(out_dir))
+        rep['notas'].append('nombre en scenario.xml y scenarioInfo.xml: %s' % os.path.basename(out_dir))
+    local = []
+    for f in registered_files(out_dir):     # shared data outside the folder (Gold's ../../ScenarioDefaults/sharedDataROTR.xml)
+        sf = in_game(src_game, f)
+        if f.startswith('..') and not os.path.exists(in_game(dst_game, f)) and os.path.exists(sf):
+            shutil.copy2(sf, os.path.join(out_dir, os.path.basename(f)))
+            t = read(os.path.join(out_dir, 'scenario.xml'))
+            write_text(os.path.join(out_dir, 'scenario.xml'), t.replace('value="%s"' % f, 'value="%s"' % os.path.basename(f)))
+            local.append(os.path.basename(f))
+    if local:
+        rep['notas'].append('datos compartidos que %s no tiene, copiados dentro del escenario: %s'
+                            % (gamepaths.GAMES[dst_game]['short'], ', '.join(local)))
 
     # 1. datos compartidos y sprites
     rels = sorted(scenario_files(out_dir))
@@ -371,6 +468,8 @@ def convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra=
         base, theirs = default_for(rel, src_game), default_for(rel, dst_game)
         if not theirs or not os.path.exists(theirs):
             continue
+        if os.path.basename(rel).lower() == 'shareddatahistoriccountries.xml':
+            continue       # region names of the scenario's own map: Gold's default names its World regions (Deadlock on WorldTGW got 136)
         if units_only and rel.replace('\\', '/').split('/')[0] != 'DisplayLibraries' and os.path.basename(rel) not in UNITS_ONLY:
             continue
         ours = os.path.join(out_dir, rel)
@@ -401,14 +500,23 @@ def convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra=
     def research_file(game_or_dir):
         p = os.path.join(game_or_dir, 'sharedDataResearch.xml')
         return p if os.path.exists(p) else None
+    dflt_research = lambda g: os.path.join(sys_dir(g), 'ScenarioDefaults', 'sharedDataResearch.xml')
+    g_src_dflt = research_graph(dflt_research(src_game))
+    if research_file(out_dir) and research_file(src_dir):
+        dropped = prune_research(research_file(out_dir), g_src_dflt, research_graph(research_file(src_dir)),
+                                 research_graph(dflt_research(dst_game)))
+        if dropped:
+            rep['notas'].append('investigación nueva de %s que depende de proyectos que el escenario quitó (o sin requisitos), '
+                                'no añadida: %s' % (gamepaths.GAMES[dst_game]['short'], ', '.join(dropped)))
     if research_file(out_dir):
         fixed = fix_default_prereqs(research_file(out_dir))
         if fixed:
             rep['notas'].append('investigación completada por defecto también en sus requisitos nuevos: %s' % ', '.join(fixed))
             log('bCompletedByDefault en requisitos: %s' % ', '.join(fixed))
-    r_dst = research_file(out_dir) or os.path.join(sys_dir(dst_game), 'ScenarioDefaults', 'sharedDataResearch.xml')
-    r_src = research_file(src_dir) or os.path.join(sys_dir(src_game), 'ScenarioDefaults', 'sharedDataResearch.xml')
-    g_dst, g_src = research_graph(r_dst), research_graph(r_src)
+    r_dst = research_file(out_dir) or dflt_research(dst_game)
+    r_src = research_file(src_dir) or dflt_research(src_game)
+    # «new» = new in the target game: a project the scenario deleted is not new (EU1444 got «Dragoons» back otherwise)
+    g_dst, g_src = research_graph(r_dst), {**g_src_dflt, **research_graph(r_src)}
     tot_add, tot_rem = Counter(), Counter()
     for f in sorted(os.listdir(out_dir)):
         if f.startswith('player') and f.endswith('.xml'):
@@ -493,7 +601,24 @@ def convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra=
     pack = m.group(1) if m else None
     missing = pack and not os.path.isdir(os.path.join(gamepaths.maps_dir(dst_game), pack))
     has_src = pack and os.path.isdir(os.path.join(gamepaths.maps_dir(src_game), pack))
-    if pack and has_src and (regionpack == 'nuevo' or (regionpack == 'auto' and missing)):
+    stale = False
+    if pack and not missing and regionpack == 'auto':
+        # a pack of that name in the target is not enough: Gold's WorldModern was an old hand copy with other regions
+        bad = region_mismatch(out_dir, os.path.join(gamepaths.maps_dir(dst_game), pack))
+        if any(bad):
+            stale = has_src and not any(region_mismatch(out_dir, os.path.join(gamepaths.maps_dir(src_game), pack)))
+            alt = None if stale else closest_pack(out_dir, (dst_game, src_game))
+            if alt and alt[0] == 0 and alt[1] == dst_game:
+                retarget_map(out_dir, pack, alt[2])
+                how = ': el escenario pasa a usar %s, que sí coincide' % alt[2]
+            elif stale:
+                how = ': se convierte el de %s con otro nombre' % gamepaths.GAMES[src_game]['short']
+            else:
+                how = ' y no hay otro que sí coincida: el juego no creará la partida' + (
+                    ' (el más parecido es %s de %s: %d diferencias)' % (alt[2], gamepaths.GAMES[alt[1]]['short'], alt[0]) if alt else '')
+            rep['notas'].append('el regionpack %s de %s no coincide con las regiones del escenario (%d sin datos, %d que el mapa no '
+                                'tiene)%s' % (pack, gamepaths.GAMES[dst_game]['short'], len(bad[0]), len(bad[1]), how))
+    if pack and has_src and (regionpack == 'nuevo' or (regionpack == 'auto' and (missing or stale))):
         new_name = pack if missing and regionpack == 'auto' else '%s %s' % (pack, gamepaths.GAMES[dst_game]['short'])
         if os.path.isdir(os.path.join(gamepaths.maps_dir(dst_game), new_name)):
             rep['notas'].append('regionpack: ya existe %s en %s; el escenario lo usa tal cual' % (new_name, gamepaths.GAMES[dst_game]['short']))
@@ -510,6 +635,8 @@ def convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra=
     # 7. what the game needs to load it
     st(96, 'Comprobando que el juego pueda cargarlo')
     rep['notas'] += fix_load_issues(out_dir, dst_game)
+    st(98, 'Comprobando el resultado')
+    rep['comprobacion'] = self_check(out_dir, dst_game, src_dir, src_game)
 
     # report (outside the scenario folder)
     d = os.path.join(gamepaths.ROOT, 'backup', 'conversiones')
@@ -553,7 +680,8 @@ def fix_load_issues(scen_dir, dst_game):
     if os.path.exists(sx):
         t = read(sx)
         pack = map_of(scen_dir)
-        t2 = re.sub(r'(name="fileMapProperties" value="[^"]*/Maps/)([^/"]+)(/)', lambda m: m.group(1) + pack + m.group(3), t) if pack else t
+        t2 = re.sub(r'(name="fileMapProperties" value="[^"]*[/\\]Maps[/\\])([^/\\"]+)([/\\])', lambda m: m.group(1) + pack + m.group(3), t,
+                    flags=re.I) if pack else t
         if t2 != t:
             notes.append('scenario.xml: fileMapProperties apunta ahora a Maps/%s, como strMapName' % pack)
         t3 = t2.replace('name="strMapViewsName" value=""', 'name="strMapViewsName" value="UnifiedMapViews"')
@@ -597,7 +725,278 @@ def fix_load_issues(scen_dir, dst_game):
         if left:
             notes.append('sprites usados por las tablas MKD sin definición en ningún sitio (el juego puede rechazar la tabla): %s'
                          % ', '.join(left[:20]))
+    # tables MKDTable.xml names (fromFile) that the scenario lacks, e.g. Gold's MKDTablePartisansUnitOrder.xml: a missing one makes
+    # the whole sprite map fail to validate, and the game then draws no units or cities
+    gm = os.path.join(sys_dir(dst_game), 'DisplayLibraries', 'SpriteMaps')
+    copied = []
+    for d in (dl, os.path.join(dl, 'SpriteMaps')):
+        mt = os.path.join(d, 'MKDTable.xml')
+        if not os.path.exists(mt):
+            continue
+        for f in re.findall(r'fromFile="([^"]+)"', read(mt)):
+            if not os.path.exists(os.path.join(d, f)) and os.path.exists(os.path.join(gm, f)):
+                shutil.copy2(os.path.join(gm, f), os.path.join(d, f))
+                copied.append(os.path.relpath(os.path.join(d, f), scen_dir))
+    if copied:
+        notes.append('tablas MKD que MKDTable.xml cita y faltaban, copiadas de %s: %s' % (gamepaths.GAMES[dst_game]['short'], ', '.join(copied)))
+    added = add_ui_entries(scen_dir, dst_game)
+    if added:
+        notes.append('ui: iconos e imágenes de %s que faltaban en las tablas propias del escenario, añadidos: %s'
+                     % (gamepaths.GAMES[dst_game]['short'], ', '.join(dict.fromkeys(added))))
     return notes
+
+
+UI_TABLES = (('UnitTemplateIconTable.xml', 'UnitTemplateIconTable', None, 'UnitTemplateIcon', 'strTemplate'),
+             ('MediaPack.xml', 'MediaLibrary', 'strName', 'MediaFile', 'strName'))
+
+
+def _mask(t):
+    """Comments blanked out (same length, so positions still match the original text)."""
+    return re.sub(r'<!--.*?-->', lambda m: re.sub(r'[^\n]', ' ', m.group(0)), t, flags=re.S)
+
+
+def _objects(t, typ, key, lo=0, hi=None):
+    """[(start of its line, end, key value)] of the <object type=typ> in t[lo:hi]."""
+    out = []
+    for m in re.finditer(r'([ \t]*)<object type="%s"[^>]*>' % typ, t[:hi]):
+        if m.start() >= lo:
+            k = re.compile(r'<property name="%s" value="([^"]*)"' % key).search(t, m.end()) if key else None
+            out.append((m.start(), _obj_end(t, m.start() + len(m.group(1))), k and k.group(1)))
+    return out
+
+
+def ui_missing(scen_dir, game):
+    """{file: [entries of the game's own ui table the scenario's copy lacks]} (unit icons, research pictures)."""
+    out = {}
+    for fn, outer, okey_, inner, ikey in UI_TABLES:
+        p, gf = os.path.join(scen_dir, 'ui', fn), os.path.join(sys_dir(game), 'ui', fn)
+        if not (os.path.exists(p) and os.path.exists(gf)):
+            continue
+        t, g = _mask(read(p)), _mask(read(gf))
+        mine = {}     # library names can repeat (Gold has two ResourceIcons)
+        for s, e, k in _objects(t, outer, okey_):
+            mine.setdefault(k, set()).update(x[2] for x in _objects(t, inner, ikey, s, e))
+        out[fn] = [(k, x) for gs, ge, k in _objects(g, outer, okey_) if k in mine
+                   for x in _objects(g, inner, ikey, gs, ge) if x[2] not in mine[k]]
+    return out
+
+
+def add_ui_entries(scen_dir, dst_game):
+    """A scenario's own ui/UnitTemplateIconTable.xml or MediaPack.xml replaces the game's: Gold's new units (EarlyBombers,
+    Partisans, MotorizedInfantry2...) then have no icon or research picture. Adds the target's missing entries, with their
+    paths made absolute to the game's ui folder (as the scenarios write them). Returns the names added."""
+    added = []
+    for fn, miss in ui_missing(scen_dir, dst_game).items():
+        if not miss:
+            continue
+        p = os.path.join(scen_dir, 'ui', fn)
+        t, g = read(p), read(os.path.join(sys_dir(dst_game), 'ui', fn))
+        nl = '\r\n' if '\r\n' in t[:4000] else '\n'
+        mt = _mask(t)
+        spec = {x[0]: x for x in UI_TABLES}[fn]
+        cont = {}
+        for s, e, k in _objects(mt, spec[1], spec[2]):
+            cont.setdefault(k, (s, e))
+        text = {}
+        for k, (xs, xe, name) in miss:
+            blk = re.sub(r'(name="file\w*" value=")(?=art[\\/])', r'\1/../Modern Europe/system/ui/', g[xs:xe])
+            text.setdefault(k, []).append(re.sub(r'\r?\n', nl, blk) + nl)
+            added.append(name)
+        for k in sorted(text, key=lambda k: -cont[k][0]):
+            s, e = cont[k]
+            pos = t.rindex('\n', 0, mt.rindex('</object>', s, e)) + 1
+            t = t[:pos] + ''.join(text[k]) + t[pos:]
+        write_text(p, t)
+    return added
+
+
+def country_files(scen_dir):
+    """country<Nation>.xml of the nations gamestate.xml lists (the game ignores the others: Deadlock RELOADED keeps a
+    countryGansu.xml with regions the map does not have)."""
+    gs = os.path.join(scen_dir, 'gamestate.xml')
+    names = re.findall(r'<object type="Player"[^>]*>\s*<property name="strName" value="([^"]*)"', read(gs)) if os.path.exists(gs) else []
+    from html import unescape
+    have = {f.lower(): f for f in os.listdir(scen_dir)}
+    return [have[k] for k in ('country%s.xml' % unescape(n).lower() for n in names) if k in have] or \
+        [f for f in os.listdir(scen_dir) if f.startswith('country') and f.endswith('.xml')]
+
+
+def region_mismatch(scen_dir, pack_dir):
+    """(map regions the scenario has no data for, scenario regions the map lacks), by name: what makes the game stop at
+    CGame::InitGameValidateRegions. regions.bin names pass through map.xml's RegionRename."""
+    import mhmap
+    from html import unescape      # names in the XML are escaped (&apos;), regions.bin's are not
+    mx = os.path.join(pack_dir, 'xml', 'map.xml')
+    ren = {unescape(a): unescape(b) for a, b in re.findall(
+        r'name="strOldRegionName" value="([^"]*)"\s*/>\s*<property name="strNewRegionName" value="([^"]*)"', read(mx))} \
+        if os.path.exists(mx) else {}
+    pr = {ren.get(g.name, g.name): g.u_type == 0
+          for g in mhmap.read_regions_bin(open(os.path.join(pack_dir, 'xml', 'regions.bin'), 'rb').read())}
+    land = {unescape(x) for f in country_files(scen_dir) for x in re.findall(
+        r'<object type="Region" name="objGOs">\s*<property name="strName" value="([^"]*)"', read(os.path.join(scen_dir, f)))}
+    w = os.path.join(scen_dir, 'waterWorld.xml')
+    sea = set(map(unescape, re.findall(r'<object type="Region"[^>]*>\s*<property name="strName" value="([^"]*)"', read(w)))) if os.path.exists(w) else set()
+    missing = sorted(n for n, s in pr.items() if n not in ('BasicRegionLists', 'Historic') and n not in (sea if s else land))
+    return missing, sorted(n for n in land | sea if n not in pr)
+
+
+def closest_pack(scen_dir, games):
+    """(differences, game, pack) of the installed regionpack whose regions best match the scenario's (0 = exact), or None."""
+    cands = [(g, p) for g in games for p in sorted(os.listdir(gamepaths.maps_dir(g)))
+             if os.path.exists(os.path.join(gamepaths.maps_dir(g), p, 'xml', 'regions.bin'))]
+    return min(((sum(map(len, region_mismatch(scen_dir, os.path.join(gamepaths.maps_dir(g), p)))), g, p) for g, p in cands),
+               key=lambda x: (x[0], games.index(x[1])), default=None)
+
+
+REQUIRED = ('scenario.xml', 'scenarioInfo.xml', 'game.xml', 'gamestate.xml', 'treaties.xml', 'waterWorld.xml',
+            'game/namespace.xml', 'game/scenarioDefs.xml', 'ui/namespace.xml', 'ui/UICommandFile.xml', 'ui/UIPreLoopCommandFile.xml')
+SPRITE_RE = r'<object type="Sprite"[^>]*>\s*<property name="strName" value="([^"]+)"'
+
+
+def self_check(d, game, src_dir=None, src_game=None):
+    """Checks a converted scenario against every way a conversion failed in the game. [(check, 'error'|'aviso'|'ok', detail)].
+    Run at the end of convert(); also «python convert_scenario.py <carpeta> --a gold --comprobar»."""
+    try:
+        return _self_check(d, game, src_dir, src_game)
+    except Exception as e:      # a bug in a check must not fail (and delete) a finished conversion
+        return [('comprobacion', 'aviso', 'la comprobación no pudo terminar: %r' % e)]
+
+
+def _self_check(d, game, src_dir=None, src_game=None):
+    from html import unescape
+    out = []
+    add = lambda k, bad, msg, level='error': out.append((k, level if bad else 'ok', msg if bad else ''))
+    sysd = sys_dir(game)
+    reg = registered_files(d)
+    low = lambda p: os.path.normcase(os.path.normpath(p))
+    files = list(scenario_files(d))
+    # XML the game loads must parse; text must not have lost characters (read() replaces undecodable bytes)
+    bad, lost, up = [], [], []
+    wrong = 'nLandHitBonusPct' if game == 'gold' else 'nLandAttackHitBonusPct'     # UnitUpgrade property of the other game
+    for rel in files:
+        if not rel.lower().endswith('.xml'):
+            continue
+        try:
+            t = read(os.path.join(d, rel))
+            ET.fromstring(t.encode('utf-8'))
+        except ET.ParseError as e:
+            bad.append((rel, str(e)))
+        if wrong in t:
+            up.append(rel)
+        if src_dir and os.path.exists(os.path.join(src_dir, rel)):
+            n = lambda p: open(p, 'rb').read().decode('utf-8', 'replace').count('�')
+            if n(os.path.join(d, rel)) > n(os.path.join(src_dir, rel)):
+                lost.append(rel)
+    used = {low(os.path.join(d, f)) for f in reg} | {low(os.path.join(d, f)) for f in REQUIRED}
+    add('xml', [r for r, _ in bad if low(os.path.join(d, r)) in used or r.startswith('DisplayLibraries')],
+        '; '.join('%s: %s' % x for x in bad[:4]))
+    add('xml_sueltos', [r for r, _ in bad if low(os.path.join(d, r)) not in used], ', '.join(r for r, _ in bad[:4]), 'aviso')
+    add('codificacion', lost, 'caracteres perdidos en: %s' % ', '.join(lost[:5]))
+    have = {os.path.normcase(f.replace('\\', '/')) for f in files}
+    ext = [f for f in reg if not os.path.exists(in_game(game, f) if f.startswith('..') else os.path.join(d, f))]
+    add('archivos', ext, 'datos compartidos registrados que no existen en %s: %s' % (gamepaths.GAMES[game]['short'], ', '.join(ext)))
+    miss = [f for f in REQUIRED if os.path.normcase(f) not in have]
+    add('archivos_juego', miss, 'faltan: %s' % ', '.join(miss))
+    # scenario menu name
+    info = next((os.path.join(d, f) for f in os.listdir(d) if f.lower() == 'scenarioinfo.xml'), None)
+    m = re.search(r'name="strName" value="([^"]*)"', read(info)) if info else None
+    clash = []
+    root = gamepaths.scen_root(game)
+    for o in os.listdir(root) if m else []:
+        oi = os.path.join(root, o, 'scenarioInfo.xml')
+        if o.lower() != os.path.basename(d).lower() and os.path.exists(oi) and \
+                re.search(r'name="(?:strName|strDisplayName)" value="%s"' % re.escape(m.group(1)), read(oi)):
+            clash.append(o)
+    add('nombre', clash, 'scenarioInfo.xml se llama «%s», igual que %s: el menú solo muestra uno' % (m and m.group(1), ', '.join(clash)))
+    # map display settings and regionpack
+    st = read(os.path.join(d, 'scenario.xml'))
+    P = dict(re.findall(r'name="(strMapName|strMapViewsName|fileMapProperties)" value="([^"]*)"', st))
+    pack = P.get('strMapName')
+    pd = os.path.join(gamepaths.maps_dir(game), pack or '-')
+    probs = ['strMapViewsName vacío (sin relleno político ni iconos)'] if not P.get('strMapViewsName') else []
+    if pack and '/maps/%s/' % pack.lower() not in P.get('fileMapProperties', '').lower().replace('\\', '/'):
+        probs.append('fileMapProperties no apunta a Maps/%s' % pack)
+    add('mapa', probs, '; '.join(probs))
+    if pack and os.path.exists(os.path.join(pd, 'xml', 'regions.bin')):
+        a, b = region_mismatch(d, pd)
+        add('regiones', a or b, '%s: %d regiones del mapa sin datos en el escenario (%s), %d del escenario que el mapa no tiene (%s)'
+            % (pack, len(a), ', '.join(a[:4]), len(b), ', '.join(b[:4])))
+        art = os.path.join(gamepaths.maps_dir(game), 'World', 'art')
+        lack = sorted(set(os.listdir(art)) - set(os.listdir(os.path.join(pd, 'art')))) if os.path.isdir(os.path.join(pd, 'art')) else ['art']
+        add('arte_mapa', lack, 'faltan en Maps/%s/art: %s' % (pack, ', '.join(lack[:6])))
+        import port_regionpack
+        mm = os.path.join(pd, 'art', 'MiniMap.tga')
+        add('minimapa', os.path.exists(mm) and port_regionpack.blank(mm), 'Maps/%s/art/MiniMap.tga es transparente: el minimapa '
+            'sale vacío (se arregla copiando el de World)' % pack, 'aviso')
+    else:
+        add('regiones', pack, 'el regionpack %s no está en %s' % (pack, gamepaths.GAMES[game]['short']))
+    # research
+    rf = os.path.join(d, 'sharedDataResearch.xml')
+    rfile = rf if os.path.exists(rf) else os.path.join(sysd, 'ScenarioDefaults', 'sharedDataResearch.xml')
+    g = research_graph(rfile)
+    default = completed_by_default(rfile)
+    orphan = sorted({'%s (de %s)' % (q, p) for p, qs in g.items() for q in qs if q not in g})
+    add('investigacion_requisitos', orphan, 'requisitos que no existen: %s' % ', '.join(orphan[:8]))
+    nodflt = sorted(p for p in ancestors(g, default) if p not in default)
+    add('investigacion_por_defecto', nodflt, 'requisitos de proyectos completados por defecto que no lo están: %s' % ', '.join(nodflt[:8]))
+    blk =re.findall(r'<object type="ResearchFactoryOutputUnavailableData"[^>]*>(?:(?!</object>).)*</object>', read(rfile), re.S)
+    unflagged = Counter(m.group(1) for b in blk if 'bMayAlreadyBeUnavailable' not in b
+                        for m in [re.search(r'name="strFactoryOutputName" value="([^"]*)"', b)] if m)
+    twice = sorted(n for n, k in unflagged.items() if k > 1)     # the first retirement applied needs no flag
+    add('retirada_doble', twice, 'producciones retiradas por dos proyectos sin bMayAlreadyBeUnavailable: %s' % ', '.join(twice))
+    refs, ai = Counter(), Counter()
+    for f in os.listdir(d):
+        if f.endswith('.xml') and (f.startswith('player') or f.startswith('sharedDataAI')):
+            for x in re.findall(r'name="strProjectName" value="([^"]*)"', read(os.path.join(d, f))):
+                if x not in g:
+                    (refs if f.startswith('player') else ai)[x] += 1
+    add('investigacion_paises', refs, 'investigación inicial con proyectos que no existen («Couldn\'t find project»): %s' % dict(refs.most_common(6)))
+    add('investigacion_ia', ai, 'reglas de IA con proyectos que no existen: %s' % ', '.join(sorted(ai)[:6]), 'aviso')
+    if src_dir and src_game and os.path.exists(os.path.join(src_dir, 'sharedDataResearch.xml')):
+        g_sd = research_graph(os.path.join(sys_dir(src_game), 'ScenarioDefaults', 'sharedDataResearch.xml'))
+        g_s = research_graph(os.path.join(src_dir, 'sharedDataResearch.xml'))
+        back = sorted(p for p in g if p in g_sd and p not in g_s)
+        add('investigacion_quitada', back, 'proyectos que el escenario había quitado y han vuelto: %s' % ', '.join(back[:8]))
+    # units
+    add('mejoras_unidad', up, '%s no existe en UnitUpgrade de %s: %s' % (wrong, gamepaths.GAMES[game]['short'], ', '.join(up)))
+    tf = os.path.join(d, 'sharedDataUnitTemplates.xml')
+    tf = tf if os.path.exists(tf) else os.path.join(sysd, 'ScenarioDefaults', 'sharedDataUnitTemplates.xml')
+    templates = set(re.findall(r'<object type="UnitTemplate"[^>]*>\s*<property name="strName" value="([^"]*)"', read(tf)))
+    nounit = Counter(x for f in country_files(d)
+                     for x in re.findall(r'<object type="UnitSummary"[^>]*>\s*<property name="strName" value="([^"]*)"',
+                                         read(os.path.join(d, f))) if x not in templates)
+    add('plantillas', nounit, 'unidades de plantillas que no existen: %s' % dict(nounit))
+    uim = ['%s %s' % (f, x[1][2]) for f, v in ui_missing(d, game).items() for x in v]
+    add('ui_iconos', uim, 'entradas de %s que faltan en las tablas ui propias (sin icono o imagen): %s'
+        % (gamepaths.GAMES[game]['short'], ', '.join(uim[:8])), 'aviso')
+    # sprite tables: every fromFile resolves, every sprite they use is defined where the game looks
+    dl = os.path.join(d, 'DisplayLibraries')
+    if os.path.isdir(dl):
+        nores = ['%s -> %s' % (rel, f) for rel in scenario_files(dl) if rel.endswith('.xml')
+                 for f in re.findall(r'fromFile="([^"]+)"', read(os.path.join(dl, rel)))
+                 if not os.path.exists(os.path.join(os.path.dirname(os.path.join(dl, rel)), f))]
+        add('mkd_fromfile', nores, 'tablas citadas que no existen (no se dibujan unidades ni ciudades): %s' % '; '.join(nores[:6]))
+        gl = os.path.join(sysd, 'DisplayLibraries', 'SpriteLibraries')
+        for sub, cat in (('', 'SpriteLibraries.xml'), ('SpriteMaps', 'World.xml')):
+            md = os.path.join(dl, sub)
+            if not os.path.exists(os.path.join(md, 'MKDTable.xml')):
+                continue
+            used = {unescape(u) for f in os.listdir(md) if f.startswith('MKDTable') and f.endswith('.xml')
+                    for u in re.findall(r'name="strSpriteName" value="([^"]+)"', read(os.path.join(md, f)))}
+            ld = os.path.join(dl, 'SpriteLibraries') if sub else dl     # the scenario's catalog replaces the game's
+            if not os.path.exists(os.path.join(ld, cat)):
+                ld, cat = gl, 'World.xml'
+            ct = read(os.path.join(ld, cat))
+            defined = set(re.findall(SPRITE_RE, ct))
+            for f in re.findall(r'fromFile="([^"]+)"', ct):
+                p = os.path.join(ld, f) if os.path.exists(os.path.join(ld, f)) else os.path.join(gl, f)
+                defined |= set(re.findall(SPRITE_RE, read(p))) if os.path.exists(p) else set()
+            left = sorted(used - {unescape(x) for x in defined})
+            add('sprites' + (sub and '_' + sub), left, 'sprites de las tablas MKD sin definición (el juego rechaza la tabla): %s'
+                % ', '.join(left[:8]))
+    if game == 'gold':
+        add('partisanos', 'sharedDataPartisans.xml' in reg, 'sigue registrado el evento de partisanos de MH1', 'aviso')
+    return out
 
 
 def map_of(scen_dir):
@@ -632,6 +1031,11 @@ def summary(rep):
         ', ' + i['motivo'] if i.get('motivo') else ''))
     for n in rep['notas']:
         lines.append('  nota: ' + n)
+    chk = rep.get('comprobacion', [])
+    if chk:
+        lines.append('  comprobación: %d de %d bien' % (sum(s == 'ok' for _, s, _ in chk), len(chk)))
+    lines += ['  PROBLEMA (el juego puede no cargarlo): %s: %s' % (k, m) for k, s, m in chk if s == 'error']
+    lines += ['  aviso: %s: %s' % (k, m) for k, s, m in chk if s == 'aviso']
     lines.append('  informe: %s' % rep.get('informe'))
     return '\n'.join(lines)
 
@@ -649,7 +1053,12 @@ def main():
     ap.add_argument('--mantener-evento-partisanos', action='store_true')
     ap.add_argument('--sin-imagenes', action='store_true', help='no copiar las imagenes de las subcarpetas (ui/...)')
     ap.add_argument('--regionpack', default='auto', choices=('auto', 'nuevo', 'no'))
+    ap.add_argument('--comprobar', action='store_true', help='solo comprobar un escenario ya convertido para el juego --a')
     a = ap.parse_args()
+    if a.comprobar:
+        for k, s, m in self_check(a.escenario, a.dst):
+            print('%-6s %-26s %s' % (s, k, m))
+        return
     rep = convert(a.escenario, a.dst, a.salida, a.src, a.colores, a.infra, a.solo_unidades, not a.no_completar_nuevas,
                   not a.mantener_evento_partisanos, a.sin_imagenes, a.regionpack)
     print(summary(rep))

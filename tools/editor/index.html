@@ -340,6 +340,8 @@
           <label><input type="radio" name="nrPopSrc" value="geojson"> Usar la población del GeoJSON: <input id="nrPopGeoIn" type="number" min="1" step="1" style="width:110px" oninput="if (document.querySelector('input[name=nrPopSrc]:checked').value === 'geojson' &amp;&amp; document.querySelector('#nrPopManual')) document.querySelector('#nrPopManual').value = this.value"> <span class="muted" id="nrPopGuess"></span></label></div>
         <label style="display:block;margin:4px 0;font-size:12.5px" title="Solo trata los trozos sueltos que deja este recorte; los enclaves ya existentes del mapa o del GeoJSON no se tocan"><input type="checkbox" id="nrExcl"> Tratar los exclaves que deje este recorte (preguntar si incluirlos o pasarlos a las vecinas)</label>
         <label style="display:block;margin:4px 0;font-size:12.5px"><input type="checkbox" id="nrNoMove"> No quitar población a la región de origen (la región nueva usa solo los habitantes que pongas o la densidad media)</label>
+        <label id="nrPopOnlyRow" style="display:none;margin:4px 0;font-size:12.5px"><input type="checkbox" id="nrPopOnly"> Quitar población solo de la región seleccionada: <b id="nrPopOnlyName"></b>
+          <span class="muted">(las demás regiones que toca el dibujo pierden área, pero no habitantes)</span></label>
         <table id="nrPop" style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:4px"></table></div>
       <div class="muted" id="nrMoveNote" style="margin-top:6px">Al guardar se crea en el regionpack y se registra en los escenarios que lo usan:
         las ciudades, recursos y unidades que quedan dentro pasan a la región nueva.</div>
@@ -949,6 +951,18 @@ async function askNewRegion(polygon, from, opt = {}) {
   S.nrForceSea = !!opt.forceSea;
   cultureList();
   S.nrOnly = !opt.nueva && M ? M.props.name : null;      // cut from the selected region: population comes only from it, not from the neighbors the drawing touches
+  // land regions that really lose area: with «Crear región nueva» only if «Cortar» is on; drawn over the sea or a gap, none
+  S.nrNoLand = opt.nueva ? !(opt.cut && opt.land && opt.land.length) : from == null;
+  // «solo de la región seleccionada» (the selected one if the drawing cuts it, otherwise the one losing most area). On by default when
+  // the user has a region selected: before, every neighbour the drawing touched gave inhabitants too
+  { const selName = S.selected != null && S.regions.get(S.selected) ? S.regions.get(S.selected).props.name : null;
+    S.nrOnlyName = opt.nueva && !S.nrNoLand && opt.land.length > 1 ? (opt.land.includes(selName) ? selName : opt.land[0]) : null;
+    $('#nrPopOnlyRow').style.display = S.nrOnlyName ? 'block' : 'none'; $('#nrPopOnlyName').textContent = S.nrOnlyName || '';
+    // default on when the selected region is cut, except for imports (preset.popMode); a reopen (base scenario changed) keeps the user's choice
+    const keepOnly = opt.preset && typeof opt.preset.popOnly === 'boolean' ? opt.preset.popOnly : null;
+    $('#nrPopOnly').checked = !!S.nrOnlyName && (keepOnly != null ? keepOnly : !(opt.preset && opt.preset.popMode) && S.nrOnlyName === selName);
+    if ($('#nrPopOnly').checked) S.nrOnly = S.nrOnlyName;
+    $('#nrPopOnly').onchange = () => { S.nrOnly = $('#nrPopOnly').checked ? S.nrOnlyName : null; nrPopulation(); }; }
   $('#nrKindRow').style.display = opt.nueva && !opt.forceSea ? '' : 'none';
   // type: whatever the imported GeoJSON says (preset.sea) wins; otherwise sea when drawn only over sea. Before, when importing
   // LAND regions over a sea-filled regionpack («World Ocean»), all came out as sea
@@ -1050,8 +1064,10 @@ async function askNewRegion(polygon, from, opt = {}) {
   }
   nrSync();
   S.nrPolygon = polygon; S.nrPopAllowed = !overSea || true;
-  const geoPop = pre.population != null && isFinite(+pre.population) ? Math.round(+pre.population) : null;
-  $('#nrPopSrcRow').style.display = geoPop != null && !pre.sea ? '' : 'none';
+  const decided = !!pre.popMode;      // import: the population source was already chosen in the import window; not asked again here
+  const geoPop = (!decided || pre.popMode === 'geojson') && pre.population != null && isFinite(+pre.population) ? Math.round(+pre.population) : null;
+  S.nrPopGeo = decided && geoPop != null && !pre.sea;
+  $('#nrPopSrcRow').style.display = geoPop != null && !pre.sea && !decided ? '' : 'none';
   document.querySelector(`input[name=nrPopSrc][value=${pre.popMode === 'geojson' && geoPop != null ? 'geojson' : 'area'}]`).checked = true;      // default: by % of area
   if (geoPop != null) { $('#nrPopGeoIn').value = geoPop; $('#nrPopGuess').textContent = pre.popGuess ? 'inventada según el área; puedes cambiarla' : 'puedes cambiarla'; }
   const popSrc = () => { const m = $('#nrPopManual'); if (!m || geoPop == null) return;
@@ -1074,7 +1090,7 @@ async function askNewRegion(polygon, from, opt = {}) {
   if (!ok) return;
   if ($('#nrScenRow').style.display !== 'none' && document.querySelector('input[name=nrScenMode]:checked').value === 'existing' && $('#nrScenBase').value !== S.baseScen) {
     S.baseScen = $('#nrScenBase').value;          // another scenario to take nations from: reopens with its country list
-    return askNewRegion(polygon, from, Object.assign({}, opt, { preset: Object.assign({}, opt.preset || {}, { name: $('#nrName').value.trim() }) }));
+    return askNewRegion(polygon, from, Object.assign({}, opt, { preset: Object.assign({}, opt.preset || {}, { name: $('#nrName').value.trim(), popOnly: $('#nrPopOnly').checked }) }));
   }
   if ($('#nrScenRow').style.display !== 'none' && document.querySelector('input[name=nrScenMode]:checked').value === 'new') S.baseScen = null;
   const mode = overSea ? document.querySelector('input[name=nrMode]:checked').value : 'new';
@@ -1093,7 +1109,7 @@ async function askNewRegion(polygon, from, opt = {}) {
   const sources = cutAll ? opt.land : (!opt.nueva && fromName ? [fromName] : []);
   const eqList = await eqOfKind($('#nrEquiv').value, false);
   const pop_fractions = {};
-  const geoPopOn = geoPop != null && !!$('#nrPopSrcRow') && $('#nrPopSrcRow').style.display !== 'none' && document.querySelector('input[name=nrPopSrc]:checked').value === 'geojson';   // GeoJSON population
+  const geoPopOn = geoPop != null && (S.nrPopGeo || ($('#nrPopSrcRow').style.display !== 'none' && document.querySelector('input[name=nrPopSrc]:checked').value === 'geojson'));   // GeoJSON population
   $('#nrPop').querySelectorAll('input[data-pct]').forEach(i => { pop_fractions[i.dataset.name] = $('#nrNoMove').checked ? 0 : Math.max(0, Math.min(100, +i.value || 0)) / 100; });
   if ($('#nrNoMove').checked && from != null && S.regions.get(from)) pop_fractions[S.regions.get(from).props.name] = 0;       // no table (no scenario): population is not moved either way
   if (!$('#nrCountry').value && !opt.noOwner) { alert('Elige el propietario de la región nueva'); return askNewRegion(polygon, from, opt); }
@@ -1125,7 +1141,8 @@ async function askNewRegion(polygon, from, opt = {}) {
   addOp({ kind: 'new_region', polygon, from: opt.nueva ? null : from, cut_all: cutAll, newName: name, u_type: SCEN_TERRAIN[terrain] || 1, terrain,
     pop_fractions: !geoPopOn && Object.keys(pop_fractions).length ? pop_fractions : null,
     historic: S.nrHist ? [...$('#nrHist').querySelectorAll('input[data-hist]:checked')].map(i => i.value) : null,
-    population: geoPopOn ? Math.max(1, Math.round(+$('#nrPopGeoIn').value || geoPop)) : $('#nrPopManual') && $('#nrPopManual').value !== '' ? Math.max(0, Math.round(+$('#nrPopManual').value || 0)) : null,
+    pop_only: $('#nrPopOnly').checked && S.nrOnlyName ? S.nrOnlyName : null,
+    population: geoPopOn ? Math.max(1, Math.round(+(S.nrPopGeo && $('#nrPopManual') ? $('#nrPopManual').value : $('#nrPopGeoIn').value) || geoPop)) : $('#nrPopManual') && $('#nrPopManual').value !== '' ? Math.max(0, Math.round(+$('#nrPopManual').value || 0)) : null,
     city: $('#nrCityOn').checked && $('#nrCityRow').style.display !== 'none' ? { name: $('#nrCityName').value.trim() || name, ipus: +$('#nrCityIpus').value || 0,
       x: $('#nrCityX').value.trim() === '' ? null : +$('#nrCityX').value, y: $('#nrCityY').value.trim() === '' ? null : +$('#nrCityY').value } : null,
     owner: $('#nrCountry').value || null, controller: $('#nrCtrl').value || null, equivalent: eqList, fill: pre.fill !== undefined ? pre.fill : $('#fill').checked });
@@ -1222,10 +1239,12 @@ async function nrPopulation() {
   T.innerHTML = '<tr><td class="muted">Calculando…</td></tr>';
   const r = await (await fetch('/api/cut_preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ polygon: S.nrPolygon, sea: false }) })).json();
   S.nrPreview = r.mothers || [];
-  const ms = (r.mothers || []).filter(m => S.scen && S.scen.regions[m.name] && S.scen.regions[m.name].population != null && (!S.nrOnly || m.name === S.nrOnly));
+  // only the regions that really lose area (before, also those the drawing touched without «Cortar», which give nothing)
+  const ms = S.nrNoLand ? [] : (r.mothers || []).filter(m => S.scen && S.scen.regions[m.name] && S.scen.regions[m.name].population != null && (!S.nrOnly || m.name === S.nrOnly));
   // no source regions with population (or no scenario): inhabitants can be set by hand
   const manual = `<tr><td style="padding-top:6px">Habitantes de la región nueva: <input id="nrPopManual" type="number" min="0" step="1" placeholder="automático" style="width:120px">
       <span class="muted">(vacío = densidad media del país)</span></td></tr>`;
+  if (S.nrPopGeo) { T.innerHTML = `<tr><td class="muted">${S.nrNoLand ? 'Población del GeoJSON (elegida al importar).' : 'Población del GeoJSON (elegida al importar): se quita de las regiones que se recortan, según el área que pierde cada una.'}</td></tr>` + manual; return; }
   if (!S.scen) { T.innerHTML = '<tr><td class="muted">Elige un escenario en «Ver» para calcular la población.</td></tr>' + manual; return; }
   if (!ms.length) { T.innerHTML = '<tr><td class="muted">No se recorta de ninguna región con población: la región nueva empieza con la densidad media del país, o con los habitantes que pongas.</td></tr>' + manual; return; }
   const fmt = n => Math.round(n).toLocaleString('es');
@@ -1427,8 +1446,17 @@ async function askRegisterRegion(R) {
   if (!nb.length) status(eqv.length ? `«${p.name}» no tiene vecinas de tierra con datos: se usa su equivalente ${eqv[0]}`
     : near.length ? `«${p.name}» no tiene vecinas de tierra con datos: se propone la más cercana, ${near[0]}` : `«${p.name}» no tiene vecinas de tierra con datos: elige el propietario`);
   const nations = S.nations.length ? S.nations : Object.keys(S.scen.colors).sort();
+  // what was chosen when creating it (changelog): owner, controller, source region and % are proposed instead of the source's
+  const made = ((await fetch('/api/changelog').then(r => r.json()).catch(() => ({ entries: [] }))).entries || []).flatMap(e => e.regiones_nuevas || []).filter(x => x.nombre === p.name).pop();
+  const madeOwn = made && ((made.pais_por_escenario || {})[S.scenName] || made.pais);
+  const madeCtl = made && ((made.controlador_por_escenario || {})[S.scenName] || ((made.pais_por_escenario || {})[S.scenName] ? null : made.controlador) || madeOwn);
+  // source: the «solo de la región seleccionada» one, else one that gave population, else the changelog mother
+  const madeSrc = made && [made.poblacion_solo, ...Object.keys(made.poblacion || {}).filter(k => made.poblacion[k] > 0), made.madre]
+    .find(n => n && [...$('#regMother').options].some(o => o.value === n));
+  if (madeSrc) $('#regMother').value = madeSrc;
   const fill = () => {
-    const mo = S.scen.regions[$('#regMother').value] || { owner: (S.scen.regions[nb[0] || eqv[0] || near[0]] || {}).owner, controller: null, terrain: 'Plains' };
+    const mo0 = S.scen.regions[$('#regMother').value] || { owner: (S.scen.regions[nb[0] || eqv[0] || near[0]] || {}).owner, controller: null, terrain: 'Plains' };
+    const mo = Object.assign({}, mo0, nations.includes(madeOwn) ? { owner: madeOwn, controller: nations.includes(madeCtl) ? madeCtl : madeOwn } : {});
     if (!mo.controller) mo.controller = mo.owner;
     $('#regPct').disabled = !$('#regMother').value;
     $('#regOwner').innerHTML = nations.map(c => `<option ${c === mo.owner ? 'selected' : ''}>${c}</option>`).join('');
@@ -1439,7 +1467,9 @@ async function askRegisterRegion(R) {
     // neighbor: the part of the two that is its own; if not a neighbor (its equivalent or the nearest, e.g. an island of Coquimbo):
     // the ratio of its area to the source one (what is actually taken), not half its inhabitants
     const adj = nb.includes($('#regMother').value);
-    $('#regPct').value = b ? Math.round(1000 * Math.min(1, adj ? a / (a + b) : a / b)) / 10 : 0;
+    const madePct = made && made.poblacion && made.poblacion[$('#regMother').value] != null ? made.poblacion[$('#regMother').value]
+      : made && made.poblacion_solo && made.poblacion_solo !== $('#regMother').value ? 0 : null;   // made «solo de X»: the others gave none
+    $('#regPct').value = madePct != null ? Math.round(1000 * madePct) / 10 : b ? Math.round(1000 * Math.min(1, adj ? a / (a + b) : a / b)) / 10 : 0;
     regInh();
   };
   // area of each possible source region (loading its shape if not on the map)
@@ -1462,10 +1492,9 @@ async function askRegisterRegion(R) {
   };
   $('#regPct').oninput = regInh;
   // inhabitants set by hand when creating it (changelog): proposed here instead of applied silently (before they overrode the %)
-  { const cl = await fetch('/api/changelog').then(r => r.json()).catch(() => ({ entries: [] }));
-    const made = (cl.entries || []).flatMap(e => e.regiones_nuevas || []).filter(x => x.nombre === p.name && x.poblacion_manual != null).pop();
-    $('#regMan').value = made ? Math.round(made.poblacion_manual) : '';
-    $('#regManNote').textContent = made ? 'Habitantes puestos al crear la región (changelog). Vacía el campo para usar el %.' : ''; }
+  { const man = made && made.poblacion_manual != null;
+    $('#regMan').value = man ? Math.round(made.poblacion_manual) : '';
+    $('#regManNote').textContent = man ? 'Habitantes puestos al crear la región (changelog). Vacía el campo para usar el %.' : ''; }
   $('#regMother').onchange = fill; $('#regOwner').onchange = () => { $('#regCtl').value = $('#regOwner').value; }; fill();
   const dlg = $('#regDlg');
   const ok = await waitDialog(dlg);
@@ -1473,7 +1502,7 @@ async function askRegisterRegion(R) {
   const force = await savePendingScen([S.scenName]);
   const r = await (await fetch('/api/register_region', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
     scenario: S.scenName, force_scenarios: force, name: p.name, mother: $('#regMother').value, owner: $('#regOwner').value, controller: $('#regCtl').value,
-    terrain: $('#regType').value, pop_pct: $('#regMother').value ? +$('#regPct').value : 0,
+    terrain: $('#regType').value, pop_pct: $('#regMother').value ? +$('#regPct').value : 0, historic: made && made.historicos ? made.historicos : null,
     population: $('#regMan').value.trim() === '' ? null : Math.max(0, Math.round(+$('#regMan').value || 0)) }) })).json();
   report(scenarioNotes(r.scenarios), 'ok');
   if (r.conflicts && r.conflicts.length) showUnitConflicts(r.conflicts);

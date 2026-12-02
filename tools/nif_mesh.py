@@ -93,17 +93,25 @@ def texture_image(n, src_index, nif_dir=None):
         w, h, bpp = mm['Width'], mm['Height'], pd['Bytes Per Pixel']
         raw = pd['Pixel Data'][mm['Offset']:mm['Offset'] + w * h * bpp]
         return Image.frombytes('RGB' if bpp == 3 else 'RGBA', (w, h), bytes(raw)).convert('RGBA'), fname
-    if nif_dir:
-        base = os.path.basename(fname.replace('\\', '/'))
-        cand = [base, os.path.splitext(base)[0] + '.dds', os.path.splitext(base)[0] + '.tga']
-        have = {f.lower(): f for f in os.listdir(nif_dir)} if os.path.isdir(nif_dir) else {}
-        for c in cand:
-            if c.lower() in have:
-                try:
-                    return Image.open(os.path.join(nif_dir, have[c.lower()])).convert('RGBA'), fname
-                except OSError:
-                    pass
+    f = texture_path(fname, nif_dir)
+    if f:
+        try:
+            return Image.open(f).convert('RGBA'), fname
+        except OSError:
+            pass
     return None, fname
+
+
+def texture_path(fname, nif_dir):
+    """External texture file next to the .nif (case-insensitive; also .dds/.tga of the same name), or None."""
+    if not nif_dir or not os.path.isdir(nif_dir):
+        return None
+    base = os.path.basename(fname.replace('\\', '/'))
+    have = {f.lower(): f for f in os.listdir(nif_dir)}
+    for c in (base, os.path.splitext(base)[0] + '.dds', os.path.splitext(base)[0] + '.tga'):
+        if base and c.lower() in have:
+            return os.path.join(nif_dir, have[c.lower()])
+    return None
 
 
 def shape_texture(n, b):
@@ -318,7 +326,7 @@ def export_obj(n, nif_dir=None, base='modelo'):
             fn = '%s_tex%d.png' % (base, k)
             files[fn] = _png(t['image'])
             out_mtl.append('map_Kd %s' % fn)
-    off = 1
+    off = {'v': 1, 'vt': 1, 'vn': 1}    # OBJ numbers v, vt and vn separately: a shape without UVs/normals must not shift the others
     for sh in sc['shapes']:
         if sh['hidden'] or not len(sh['tris']):
             continue
@@ -334,29 +342,41 @@ def export_obj(n, nif_dir=None, base='modelo'):
             out_obj += ['vn %.5f %.5f %.5f' % tuple(v) for v in nn]
         if sh['tex'] >= 0:
             out_obj.append('usemtl tex%d' % sh['tex'])
-        for a, b, c in sh['tris'] + off:
-            f = lambda i: '%d/%s/%s' % (i, i if sh['uv'] is not None else '', i if sh['nor'] is not None else '')
+        has_uv, has_n = sh['uv'] is not None, sh['nor'] is not None
+        f = lambda i: str(i + off['v']) + ('/%d' % (i + off['vt']) if has_uv else '/' if has_n else '') + ('/%d' % (i + off['vn']) if has_n else '')
+        for a, b, c in sh['tris']:
             out_obj.append('f %s %s %s' % (f(a), f(b), f(c)))
-        off += len(sh['pos'])
+        off['v'] += len(sh['pos'])
+        off['vt'] += len(sh['pos']) if has_uv else 0
+        off['vn'] += len(sh['pos']) if has_n else 0
     files[base + '.obj'] = '\n'.join(out_obj).encode()
     files[base + '.mtl'] = '\n'.join(out_mtl).encode()
     return files
 
 
 # ---------------------------------------------------------------- texturas
-def _pixel_block(img, like=None):
+def _pixel_block(img, sig=None):
+    """sig: {bits per pixel: «Old Fast Compare»} of the template (_signatures), kept when the format matches."""
     img = img.convert('RGBA')
     w, h = img.size
     alpha = img.getextrema()[3][0] < 255
     raw = img.tobytes() if alpha else img.convert('RGB').tobytes()
-    b = dict(like) if like else {}
-    b.update({'_type': 'NiPixelData', 'Pixel Format': 1 if alpha else 0, 'Red Mask': 0xFF, 'Green Mask': 0xFF00, 'Blue Mask': 0xFF0000,
-              'Alpha Mask': 0xFF000000 if alpha else 0, 'Bits Per Pixel': 32 if alpha else 24, 'Old Fast Compare': b'\0' * 8 if not like else like['Old Fast Compare'],
-              'Tiling': 0, 'Palette': -1, 'Num Mipmaps': 1, 'Bytes Per Pixel': 4 if alpha else 3,
-              'Mipmaps': [{'Width': w, 'Height': h, 'Offset': 0}], 'Num Pixels': len(raw), 'Pixel Data': raw})
-    # format signature as written by the game's .nif files (with another one, the game reads colors wrong)
-    b['Old Fast Compare'] = b'\x81\x08\x82 \x00\x08\x10\x18' if alpha else b'`\x08\x82\x00\x00\x08\x10\x00'
+    b = {'_type': 'NiPixelData', 'Pixel Format': 1 if alpha else 0, 'Red Mask': 0xFF, 'Green Mask': 0xFF00, 'Blue Mask': 0xFF0000,
+         'Alpha Mask': 0xFF000000 if alpha else 0, 'Bits Per Pixel': 32 if alpha else 24,
+         'Tiling': 0, 'Palette': -1, 'Num Mipmaps': 1, 'Bytes Per Pixel': 4 if alpha else 3,
+         'Mipmaps': [{'Width': w, 'Height': h, 'Offset': 0}], 'Num Pixels': len(raw), 'Pixel Data': raw}
+    # format signature as written by the game's .nif files (with another one, the game reads colors wrong); the template's
+    # own first: infantry ship another one, and a foreign one makes MH1 paint the unit in player colours
+    b['Old Fast Compare'] = (sig or {}).get(b['Bits Per Pixel']) or (b'\x81\x08\x82 \x00\x08\x10\x18' if alpha else b'`\x08\x82\x00\x00\x08\x10\x00')
     return b
+
+
+def _signatures(n, first=None):
+    """{bits per pixel: «Old Fast Compare»} of the NiPixelData in n; block «first» wins over the others."""
+    blocks = [b for b in n.blocks if b.get('_type') == 'NiPixelData' and 'Old Fast Compare' in b]
+    if first is not None and first >= 0:
+        blocks.append(n.blocks[first])
+    return {b['Bits Per Pixel']: b['Old Fast Compare'] for b in blocks if b.get('_type') == 'NiPixelData'}
 
 
 def _pow2(img, maxsize=1024):
@@ -376,13 +396,14 @@ def set_texture(n, src_index, img, embed=True, file_name=None):
     if embed:
         img = _pow2(img)
         old = st.get('Pixel Data', -1) if st.get('Use External') == 0 else -1
+        sig = _signatures(n, old)
         if old >= 0:
             n.blocks[old].clear()
-            n.blocks[old].update(_pixel_block(img, None))
+            n.blocks[old].update(_pixel_block(img, sig))
         else:
             st['Use External'] = 0
             st.pop('Unknown Link', None)
-            st['Pixel Data'] = n.add(_pixel_block(img))
+            st['Pixel Data'] = n.add(_pixel_block(img, sig))
             st.setdefault('Direct Render', 0)
     else:
         st['Use External'] = 1
@@ -401,8 +422,15 @@ def textures_list(n, nif_dir=None):
 
 
 # ---------------------------------------------------------------- importar
-def read_glb(data):
-    """Binary glTF (.glb) or JSON (.gltf with data: buffers) -> (doc, bin)."""
+def _side_file(files, uri):
+    """Bytes of a file next to the .gltf/.obj (by name, case-insensitive), or None."""
+    import urllib.parse
+    name = os.path.basename(urllib.parse.unquote(uri)).lower()
+    return next((v for k, v in (files or {}).items() if os.path.basename(k).lower() == name), None)
+
+
+def read_glb(data, files=None):
+    """Binary glTF (.glb) or JSON (.gltf with data: buffers, or a .bin given in files) -> (doc, bin)."""
     if data[:4] == b'glTF':
         ln, = struct.unpack_from('<I', data, 12)
         doc = json.loads(data[20:20 + ln])
@@ -415,9 +443,12 @@ def read_glb(data):
     doc = json.loads(data)
     import base64
     uri = doc['buffers'][0].get('uri', '')
-    if not uri.startswith('data:'):
-        raise ValueError('el .gltf usa un .bin aparte: expórtalo como .glb (binario)')
-    return doc, base64.b64decode(uri.split(',', 1)[1])
+    if uri.startswith('data:'):
+        return doc, base64.b64decode(uri.split(',', 1)[1])
+    b = _side_file(files, uri)
+    if b is None:
+        raise ValueError('el .gltf usa un .bin aparte (%s): elígelo junto al .gltf, o exporta como .glb (binario)' % uri)
+    return doc, b
 
 
 def _acc(doc, bin_, i):
@@ -452,10 +483,10 @@ def _gltf_local(nd):
     return m
 
 
-def load_gltf_meshes(data):
+def load_gltf_meshes(data, files=None):
     """-> lista de {name, parent_names, world(Z-arriba), pos, nor, uv, tris, image, skin:{joints:[nombres], ibm, J, W}}"""
     from PIL import Image
-    doc, bin_ = read_glb(data)
+    doc, bin_ = read_glb(data, files)
     nodes = doc.get('nodes', [])
     par = {}
     for i, nd in enumerate(nodes):
@@ -487,6 +518,8 @@ def load_gltf_meshes(data):
             elif src.get('uri', '').startswith('data:'):
                 import base64
                 im = Image.open(io.BytesIO(base64.b64decode(src['uri'].split(',', 1)[1]))).convert('RGBA')
+            elif _side_file(files, src.get('uri', '')) is not None:   # texture file next to the .gltf
+                im = Image.open(io.BytesIO(_side_file(files, src['uri']))).convert('RGBA')
         if im is None:
             f = mat.get('pbrMetallicRoughness', {}).get('baseColorFactor', [0.7, 0.7, 0.7, 1])
             im = Image.new('RGBA', (8, 8), tuple(int(255 * x) for x in f))
@@ -562,14 +595,15 @@ def load_obj_meshes(text, files=None):
                 idx.append((fix(s[0], V), fix(s[1], VT), fix(s[2], VN)))
             for k in range(1, len(idx) - 1):
                 groups[key].append((idx[0], idx[k], idx[k + 1]))
-    if mtllib and mtllib in files:
+    mtl = _side_file(files, mtllib) if mtllib else None     # by name, any case or folder (as the .gltf side files)
+    if mtl is not None:
         m = None
-        for line in files[mtllib].decode('utf-8', 'replace').splitlines():
+        for line in mtl.decode('utf-8', 'replace').splitlines():
             p = line.split()
             if p and p[0] == 'newmtl':
                 m = ' '.join(p[1:])
-            elif p and p[0] == 'map_Kd' and m:
-                mtl_of[m] = os.path.basename(' '.join(p[1:]).replace('\\', '/'))
+            elif p and p[0] == 'map_Kd' and m and len(p) > 1:     # «map_Kd -bm 1 tex.png»: options before the file
+                mtl_of[m] = os.path.basename((p[-1] if p[1].startswith('-') else ' '.join(p[1:])).replace('\\', '/'))
             elif p and p[0] == 'Kd' and m and m not in kd_of:
                 kd_of[m] = tuple(int(255 * min(1.0, max(0.0, float(x)))) for x in p[1:4])
     solid = {}
@@ -591,8 +625,8 @@ def load_obj_meshes(text, files=None):
             tris.append(t)
         img = None
         tf = mtl_of.get(key[1])
-        if tf and tf in files:
-            img = Image.open(io.BytesIO(files[tf])).convert('RGBA')
+        if tf and _side_file(files, tf) is not None:
+            img = Image.open(io.BytesIO(_side_file(files, tf))).convert('RGBA')
         elif key[1] in kd_of:      # material without texture: plain color
             img = solid.setdefault(kd_of[key[1]], Image.new('RGBA', (8, 8), kd_of[key[1]] + (255,)))
         out.append({'name': key[0], 'parent_names': [], 'world': to_z, 'pos': np.array(pos, float), 'nor': np.array(nor, float),
@@ -701,6 +735,7 @@ def import_meshes(n, meshes, keep=KEEP_DEFAULT, default_parent=None, scale=1.0, 
         if p >= 0 and n.blocks[p]['_type'] == 'NiTexturingProperty':
             tex_tmpl = n.blocks[p]
     texcache = {}
+    sigs = _signatures(n)     # before any new NiPixelData: the template's
     notes = []
     kept = {name(b) for b in n.blocks if b['_type'] in ('NiTriShape', 'NiTriStrips') and name(b).startswith(tuple(keep))}
     for m in meshes:
@@ -760,7 +795,7 @@ def import_meshes(n, meshes, keep=KEEP_DEFAULT, default_parent=None, scale=1.0, 
             if key not in texcache:
                 src = {'_type': 'NiSourceTexture', **_empty_net(''), 'Use External': 0, 'File Name': N.set_string((m['name'] or 'tex') + '.tga'),
                        'Format Prefs': {'Pixel Layout': 6, 'Use Mipmaps': 1, 'Alpha Format': 3}, 'Is Static': 1, 'Direct Render': 0}
-                src['Pixel Data'] = n.add(_pixel_block(_pow2(m['image'])))
+                src['Pixel Data'] = n.add(_pixel_block(_pow2(m['image']), sigs))
                 si = n.add(src)
                 tp = {'_type': 'NiTexturingProperty', **_empty_net(''), 'Apply Mode': 2, 'Texture Count': 7, 'Has Base Texture': 1,
                       'Base Texture': {'Source': si, 'Clamp Mode': 3, 'Filter Mode': 2, 'UV Set': 0, 'PS2 L': 0, 'PS2 K': -115, 'Has Texture Transform': 0},

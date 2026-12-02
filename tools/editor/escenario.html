@@ -233,15 +233,16 @@
   (unidades propias, costes, eventos…). Si el escenario multiplica siempre un valor por lo mismo (p. ej. mantenimiento ÷10), las unidades nuevas
   se ajustan igual.</p>
   <details><summary>Qué hace el conversor, paso a paso</summary><ol class="muted" style="margin:4px 0;padding-left:20px">
-    <li>Copia el escenario a la carpeta nueva (sin las imágenes de ui/ si lo eliges).</li>
-    <li>Fusiona los datos compartidos (sharedData*.xml) y las tablas de sprites (MKD*.xml) del escenario con las del destino.</li>
-    <li>Investigación de cada país: marca los proyectos nuevos que exigen los ya completados y quita los que el destino no tiene.</li>
+    <li>Copia el escenario a la carpeta nueva (sin las imágenes de ui/ si lo eliges) y le pone el nombre de esa carpeta en scenario.xml y scenarioInfo.xml. Los datos compartidos registrados fuera de la carpeta que el destino no tiene se copian dentro.</li>
+    <li>Fusiona los datos compartidos (sharedData*.xml) y las tablas de sprites (MKD*.xml) del escenario con las del destino. Lo que el escenario quitó sigue quitado.</li>
+    <li>Investigación de cada país: marca los proyectos nuevos que exigen los ya completados y quita los que el destino no tiene. No añade la investigación nueva del destino que depende de proyectos que el escenario quitó.</li>
     <li>Unidades cuya plantilla no existe en el destino: las cambia por la más parecida (de Gold a MH1).</li>
     <li>Partisanos: quita el evento de MH1 al pasar a Gold, que los trae de serie.</li>
     <li>Colores (si marcas la casilla): el color de cada nación en los escenarios oficiales del destino o su equivalente.</li>
     <li>Infraestructura: rebaja sus costes ÷10 si el escenario tiene mucha más población que los del juego.</li>
-    <li>Regionpack: lo convierte también si no existe en el destino.</li>
-    <li>Arreglos para que el juego lo cargue: producciones retiradas por dos proyectos (bMayAlreadyBeUnavailable), ruta del mapa (fileMapProperties = strMapName), capas del mapa (strMapViewsName = UnifiedMapViews) y sprites que faltan en las bibliotecas del escenario.</li>
+    <li>Regionpack: lo convierte también si no existe en el destino, o con otro nombre si el del destino tiene otras regiones (o pasa a usar otro instalado que sí coincida).</li>
+    <li>Arreglos para que el juego lo cargue: producciones retiradas por dos proyectos (bMayAlreadyBeUnavailable), ruta del mapa (fileMapProperties = strMapName), capas del mapa (strMapViewsName = UnifiedMapViews), sprites que faltan en las bibliotecas del escenario, tablas MKD que faltan e iconos y dibujos de investigación del destino que faltan en las tablas ui/ propias del escenario.</li>
+    <li>Comprobación final: revisa el resultado contra cada fallo conocido (regiones, sprites, investigación, nombre…) y lista los problemas al final del resumen.</li>
   </ol></details>
   <div class="grid"><label>Destino</label><select id="convTo"></select>
   <label>Carpeta nueva (en scenarios del destino)</label><input id="convOut">
@@ -251,7 +252,7 @@
   <label>Investigación nueva</label><select id="convNew"><option value="1">completar las nuevas cuyos requisitos ya tiene el país</option><option value="">solo las que exigen los proyectos ya completados</option></select>
   <label>Evento de partisanos de MH1</label><select id="convPart"><option value="1">quitarlo al pasar a Gold (Gold los trae de serie)</option><option value="">mantenerlo</option></select>
   <label>Imágenes (ui/: banderas, retratos…)</label><select id="convImg"><option value="1">no copiarlas (pesan; el juego usa las suyas)</option><option value="">copiarlas</option></select>
-  <label>Regionpack (mapa)</label><select id="convMap"><option value="auto">convertirlo también si no existe en el destino</option><option value="nuevo">convertirlo también, con otro nombre (si el del destino es distinto)</option><option value="no">no convertirlo</option></select></div>
+  <label>Regionpack (mapa)</label><select id="convMap"><option value="auto">convertirlo también si no existe en el destino o no coincide</option><option value="nuevo">convertirlo también, con otro nombre (si el del destino es distinto)</option><option value="no">no convertirlo</option></select></div>
   <div class="row"><button class="btn primary" id="convGo">Convertir</button><span class="muted" id="convWait"></span></div>
   <pre id="convRes" style="white-space:pre-wrap;font-size:12px"></pre><div class="row" id="convAfter"></div></div></dialog>
 <dialog id="newObjDlg" style="border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);width:min(560px,94vw);max-height:92vh;overflow:auto">
@@ -1495,7 +1496,7 @@ async function showStartUnits(msg) {
     <p class="muted">Un país puede fabricar una unidad (o un edificio) cuando tiene completado el proyecto de investigación que la desbloquea.
       Marca en la lista los proyectos completados al empezar: <b>para todos los países</b> (bCompletedByDefault en sharedDataResearch.xml) o <b>para un país</b>
       (su player&lt;País&gt;.xml). «The Modern World» completa así muchas más unidades que el juego de serie.</p>
-    <div class="row">Para <select id="suCountry"><option value="">todos los países</option>${r.countries.map(c => `<option ${c === country ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    <div class="row">Aplicar a <select id="suCountry"><option value="">todos los países</option>${r.countries.map(c => `<option ${c === country ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       ${country && r.has_player === false ? `<span class="err-t">sin player${esc(country)}.xml</span>` : ''}</div>
     <div class="row" style="margin-top:6px"><button class="btn small" id="suUnits">Marcar las que desbloquean unidades</button><button class="btn small" id="suNone">Desmarcar todas</button>
       <button class="btn primary" id="suApply">Aplicar</button></div>
@@ -2030,8 +2031,8 @@ const EFF_TYPES = [['war', 'Declarar la guerra'], ['embargo', 'Embargo comercial
 function effFields(p, type) {
   const own = '(el país del evento)', I = CI;
   const F = {
-    war: () => `<label>Contra</label>${csel(p + 'to')}`,
-    embargo: () => `<label>A</label>${csel(p + 'to')}`, lift: () => `<label>A</label>${csel(p + 'to')}`,
+    war: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>Contra</label>${csel(p + 'to')}`,
+    embargo: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to')}`, lift: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to')}`,
     gov: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Ideología</label><select id="${p}gov">${optList(I.govs)}</select>`,
     resource: () => `<label>Recibe</label>${csel(p + 'country', '', own)}<label>Recurso</label><input id="${p}resource" list="${p}resDl"><datalist id="${p}resDl">${optList(I.resources)}</datalist>
       <label>Cantidad</label><input id="${p}amount" type="number" value="100"><label>Lo da (se le resta)</label>${csel(p + 'from', '', '(nadie)')}`,
@@ -2049,7 +2050,7 @@ function effFields(p, type) {
       <label>Ciudad</label><input id="${p}city"><label>IPU (+ bono / − castigo)</label><input id="${p}amount" type="number" value="10">`,
     control: () => F.transfer().replace('Pasa a', 'Ocupada por'),
     research: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Proyecto</label><input id="${p}project">
-      <label>Puntos (+/−)</label><input id="${p}amount" type="number" placeholder="vacío = completarlo">`,
+      <label>Puntos (+/−)</label><input id="${p}amount" type="number" value="100">`,
     capital: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Región</label><input id="${p}region" list="${p}regDl"><datalist id="${p}regDl">${optList(I.land)}</datalist>
       <label>Ciudad</label><input id="${p}city">`,
     pact: () => `<label>Propone</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to')}`,
@@ -2990,6 +2991,7 @@ $('#validate').onclick = async event => {
       ${i.fix && i.fix.kind === 'dupe' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixdupe='${esc(JSON.stringify(c))}'>${esc(c.label)}</button>`).join(' ') : ''}
       ${i.fix && i.fix.kind === 'nation' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixnat='${esc(JSON.stringify({ items: i.fix.items, ...c }))}'>${esc(c.label)}</button>`).join(' ') : ''}
       ${i.fix && i.fix.kind === 'techunits' ? `<br><button class="btn small" data-fixtech="${esc(i.fix.country)}">${esc(i.fix.label)}</button>` : ''}
+      ${i.fix && i.fix.kind === 'evplayer' ? `<br><button class="btn small" data-fixevplayer="1">${esc(i.fix.label)}</button>` : ''}
       ${i.fix && i.fix.kind === 'evcond' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixevcond="${c.obj}">${esc(c.label)}</button>`).join(' ') : ''}
       ${i.fix && i.fix.kind === 'evreg' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixevreg='${esc(JSON.stringify(c))}'>${esc(c.label)}</button>`).join(' ') : ''}
       ${i.fix && i.fix.kind === 'landless' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixland='${esc(JSON.stringify({ country: i.fix.country, ...c }))}'>${esc(c.label)}</button>`).join(' ') : ''}
@@ -3017,6 +3019,11 @@ $('#validate').onclick = async event => {
     const f = await api('/api/scen/bulk_units', { name: S.scen, op: 'tech_apply', countries: [b.dataset.fixtech] });
     if (f.error) return alert(f.error);
     setDirty(f.dirty); $('#validate').click(); note(f.notes.join('; ') + '. Falta «Guardar».');
+  });
+  $('#vallist').querySelectorAll('[data-fixevplayer]').forEach(b => b.onclick = async () => {
+    const f = await api('/api/scen/fix_event_players', { name: S.scen });
+    if (f.error) return alert(f.error);
+    setDirty(f.dirty); $('#validate').click(); note(f.notes.slice(0, 6).join('; ') + (f.notes.length > 6 ? '…' : '') + '. Falta «Guardar».');
   });
   $('#vallist').querySelectorAll('[data-fixevcond]').forEach(b => b.onclick = async () => {
     const f = await api('/api/scen/remove_condition', { name: S.scen, obj: +b.dataset.fixevcond });

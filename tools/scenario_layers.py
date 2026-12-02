@@ -608,6 +608,9 @@ def create_flows(s, origin, targets, kind='trade'):
 # ---------------------------------------------------------------------------------------- textos y regionpack
 def set_string(s, sid, value):
     """Visible text of a SID in the scenario game/stringTable.xml (creates it if missing)."""
+    if not re.fullmatch(r'SID(\.[A-Za-z0-9_\-]+)+', sid or ''):
+        # the game's schema only accepts SID.x.y ids: one FSID.* entry makes the whole scenario fail to load («Error creating game»)
+        raise ValueError('identificador de texto no válido para el escenario: %s (debe ser SID.…)' % sid)
     path = os.path.abspath(os.path.join(s.dir, 'game', 'stringTable.xml'))
     st = s.s
     if not os.path.exists(path):
@@ -833,6 +836,16 @@ def take_population(s, name, amounts):
     st.set_prop(new, 'nPopulation', str(total))
     notes.append('%s: %s hab. (puestos a mano)' % (name, total))
     return notes
+
+
+def manual_split(manual, madres, mother, land, only=None):
+    """Hand-set (or GeoJSON) inhabitants of a new region -> {source region: inhabitants it gives}: split by the area each
+    source region lost ('madres'); with 'only' («quitar población solo de la región seleccionada») all of it comes from that one."""
+    if only and only in land:
+        return {only: float(manual)}
+    ms = {k: float(a or 0) for k, a in (madres or {}).items() if k in land and float(a or 0) > 0} or {mother: 1.0}
+    tot = sum(ms.values())
+    return {k: float(manual) * a / tot for k, a in ms.items()}
 
 
 def set_population_from(s, name, mother, amount):
@@ -1449,17 +1462,24 @@ def _pack_add_one(s, pm, x, c, pending, pdata, pop_mode, own_scen):
     """Adds one region of pack_sync_plan's 'add' list to the scenario (see pack_sync_apply); 'c' is its changelog entry.
     A region whose source was found by geometry (x['geo']) keeps that source's data in this scenario (owner, controller,
     historic countries, population share): the changelog owner is the one it had when the regionpack was made, so it only
-    counts if the changelog names this scenario («pais_por_escenario»: own_scen = (owner, controller))."""
+    counts if the changelog names this scenario («pais_por_escenario»: own_scen = (owner, controller)); its population
+    share only if the source found by geometry is one the changelog names (otherwise the names are another map's)."""
     notes = []
     if x['sea']:
         notes += add_sea_region(s, x['name'], x['mother'])
         notes += reassign_by_geometry(s, x['name'], pm.geom(x['name']), sea=True)
         notes += reassign_ports(s, x['name'], pm.geom(x['name']), pm.geom)
         return notes
-    if x.get('geo'):
+    if x.get('geo') and not own_scen:
         c = {k: v for k, v in c.items() if k in ('nombre', 'texto', 'terreno', 'ciudad')}
-        if own_scen:
-            c.update(pais=own_scen[0], controlador=own_scen[1])
+    elif x.get('geo'):
+        # made with this scenario open (or its owner set for it): everything chosen in the dialog applies here too (owner,
+        # controller, historic countries, population share); before only the owner was kept and the % became the area one
+        c = dict(c, pais=own_scen[0], controlador=own_scen[1])
+        if x['mother'] not in (c.get('poblacion') or c.get('madres') or {}):
+            # the source found by geometry is not one the changelog names: its region names belong to another map
+            # (same name, other place), so the % / split is not applied here; the area fraction is used instead
+            c = {k: v for k, v in c.items() if k not in ('poblacion', 'madres', 'poblacion_solo')}
     elif c and (not c.get('madre') or not x['mother']) and c.get('pais') and (match_country(s, c['pais']) or not x['mother']):     # without a mother in the scenario (e.g. it came from the sea)
         # region created without a source region (e.g. an island in the sea): with the owner, terrain and population from the changelog
         return _add_owned_region(s, pm, x['name'], c)
@@ -1498,16 +1518,19 @@ def _pack_add_one(s, pm, x, c, pending, pdata, pop_mode, own_scen):
         rest = sum(w[1] for w in ws)       # its area + that of the source region + that of the ones still missing
         fr = ws[0][1] / rest if rest else 0
     fixed = c.get('fraccion') if not pdata and pop_mode == 'area' else None   # fraction chosen when creating it in the editor
-    notes += sc.add_new_region(s, x['name'], mother=x['mother'], fraction=0 if pops else (fixed or fr),
+    only = c.get('poblacion_solo')
+    if pops and only in pops:
+        pops = {only: pops[only]}
+    manual = c.get('poblacion_manual') if not pops else None
+    notes += sc.add_new_region(s, x['name'], mother=x['mother'], fraction=0 if (pops or manual is not None) else (fixed or fr),
                                text=c.get('texto'), terrain=c.get('terreno'))
     if pops:
         notes += move_population(s, x['name'], pops)
+    elif manual is not None:
+        # taken from the source regions like register_regions does (before it was set without subtracting it: inhabitants appeared)
+        notes += take_population(s, x['name'], manual_split(manual, c.get('madres'), x['mother'], land, only))
     elif pop_mode == 'ref_abs' and use_ref:
         notes += set_population_from(s, x['name'], x['mother'], pdata[x['name']]['pop'])
-    if c.get('poblacion_manual') is not None and not pops:
-        notes += set_region_population(s, x['name'], c['poblacion_manual'])
-    if c.get('historicos') is not None:
-        notes += set_historic(s, x['name'], c['historicos'])
     vals = {k: v for k, v in (('strOwner', c.get('pais')), ('strController', c.get('controlador') or c.get('pais'))) if v}
     reg = next((r for r in s.regions(sea=False) if prop(r, 'strName') == x['name']), None)
     if reg is not None and vals and any(prop(reg, k) != v for k, v in vals.items()):
@@ -1517,6 +1540,11 @@ def _pack_add_one(s, pm, x, c, pending, pdata, pop_mode, own_scen):
             s.update(s.s.eid(reg), vals)
         else:
             notes.append('%s: el país %s no existe en este escenario; se queda con el de %s' % (x['name'], vals['strOwner'], x['mother']))
+    if c.get('historicos') is not None:     # after the owner: an error here (no historic list) no longer left it with the source's owner
+        try:
+            notes += set_historic(s, x['name'], c['historicos'])
+        except ValueError as e:
+            notes.append('AVISO %s: %s' % (x['name'], e))
     notes += reassign_by_geometry(s, x['name'], gn)
     notes += _city_and_liberate(s, x['name'], c, gn)
     return notes
