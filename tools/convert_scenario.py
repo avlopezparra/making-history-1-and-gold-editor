@@ -147,6 +147,39 @@ def projects(t):
     return out
 
 
+def restore_removed_research(scen_dir, src_game, dst_game):
+    """Puts back the research projects the scenario deleted from its game's default tree, taken from the target's default.
+    That is what the official Gold port of «Deadlock - The Great War» did: MH1's version deletes 17 projects (FissionBomb,
+    JetEngines, AdvancedRadar...) and Gold's has them all again. Returns the restored names."""
+    rf = os.path.join(scen_dir, 'sharedDataResearch.xml')
+    if not os.path.exists(rf):
+        return []
+    blk = r'[ \t]*<object type="ResearchProj\w*" name="objResearchProjects">\s*<property name="strName" value="([^"]+)"/>.*?\n\t\t\t</object>\r?\n'
+    default = lambda g: os.path.join(sys_dir(g), 'ScenarioDefaults', 'sharedDataResearch.xml')
+    src = {m.group(1) for m in re.finditer(blk, read(default(src_game)), re.S)}
+    dst = list(re.finditer(blk, read(default(dst_game)), re.S))
+    t = read(rf)
+    have = {m.group(1): m for m in re.finditer(blk, t, re.S)}
+    if not have:
+        return []
+    restored, prev, ins = [], None, {}
+    for m in dst:
+        n = m.group(1)
+        if n in have:
+            prev = n
+        elif n in src:      # deleted by the author (projects new in the target were already merged in)
+            ins.setdefault(prev, []).append(m.group(0))
+            restored.append(n)
+    if not restored:
+        return []
+    first = min(x.start() for x in have.values())
+    cuts = sorted(((have[k].end() if k else first), ''.join(v)) for k, v in ins.items())
+    for pos, txt in reversed(cuts):
+        t = t[:pos] + txt + t[pos:]
+    write_text(rf, t)
+    return restored
+
+
 def fix_default_prereqs(path):
     """If a project is bCompletedByDefault, its prerequisites must be too: otherwise the game does not start
     ("didn't ever have their pre-reqs met"). Happens when merging an MH1 scenario with new Gold prerequisites
@@ -405,7 +438,8 @@ def convert(src_dir, dst_game, out_dir=None, *args, **kw):
 
 
 def _convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra='auto', units_only=False,
-             complete_new=True, remove_partisan_event=True, skip_images=False, regionpack='auto', log=print, step=None):
+             complete_new=True, remove_partisan_event=True, skip_images=False, regionpack='auto', log=print, step=None,
+            restore_research=True):
     st = step or (lambda pct, label: None)     # progress for the editor's loading bar
     src_dir = os.path.abspath(src_dir)
     src_game = src_game or gamepaths.detect(src_dir)
@@ -508,6 +542,11 @@ def _convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra
         if dropped:
             rep['notas'].append('investigación nueva de %s que depende de proyectos que el escenario quitó (o sin requisitos), '
                                 'no añadida: %s' % (gamepaths.GAMES[dst_game]['short'], ', '.join(dropped)))
+    if restore_research and research_file(out_dir):
+        back = restore_removed_research(out_dir, src_game, dst_game)
+        if back:
+            rep['notas'].append('investigación: %d proyectos que el escenario había borrado vuelven desde el árbol de %s '
+                                '(como hizo el port oficial de Deadlock a Gold): %s' % (len(back), gamepaths.GAMES[dst_game]['short'], ', '.join(back)))
     if research_file(out_dir):
         fixed = fix_default_prereqs(research_file(out_dir))
         if fixed:
@@ -956,7 +995,8 @@ def _self_check(d, game, src_dir=None, src_game=None):
         g_sd = research_graph(os.path.join(sys_dir(src_game), 'ScenarioDefaults', 'sharedDataResearch.xml'))
         g_s = research_graph(os.path.join(src_dir, 'sharedDataResearch.xml'))
         back = sorted(p for p in g if p in g_sd and p not in g_s)
-        add('investigacion_quitada', back, 'proyectos que el escenario había quitado y han vuelto: %s' % ', '.join(back[:8]))
+        # not a load problem: Gold's official Deadlock has them back and loads (restore_removed_research)
+        add('investigacion_quitada', back, 'proyectos que el escenario había quitado y han vuelto (lo hace a propósito la opción «devolverlos», como el Deadlock oficial de Gold): %s' % ', '.join(back[:8]), 'aviso')
     # units
     add('mejoras_unidad', up, '%s no existe en UnitUpgrade de %s: %s' % (wrong, gamepaths.GAMES[game]['short'], ', '.join(up)))
     tf = os.path.join(d, 'sharedDataUnitTemplates.xml')
@@ -1050,6 +1090,7 @@ def main():
     ap.add_argument('--infra', default='auto', choices=('auto', 'si', 'no'))
     ap.add_argument('--solo-unidades', action='store_true')
     ap.add_argument('--no-completar-nuevas', action='store_true')
+    ap.add_argument('--no-restaurar-investigacion', action='store_true', help='no devolver los proyectos que el escenario borró')
     ap.add_argument('--mantener-evento-partisanos', action='store_true')
     ap.add_argument('--sin-imagenes', action='store_true', help='no copiar las imagenes de las subcarpetas (ui/...)')
     ap.add_argument('--regionpack', default='auto', choices=('auto', 'nuevo', 'no'))
@@ -1060,7 +1101,8 @@ def main():
             print('%-6s %-26s %s' % (s, k, m))
         return
     rep = convert(a.escenario, a.dst, a.salida, a.src, a.colores, a.infra, a.solo_unidades, not a.no_completar_nuevas,
-                  not a.mantener_evento_partisanos, a.sin_imagenes, a.regionpack)
+                  not a.mantener_evento_partisanos, a.sin_imagenes, a.regionpack,
+                  restore_research=not a.no_restaurar_investigacion)
     print(summary(rep))
 
 

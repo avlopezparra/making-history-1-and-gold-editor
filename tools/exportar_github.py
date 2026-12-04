@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 OUT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(os.path.dirname(ROOT), 'making-history-github')
 
-DOCS = ['AGENTS.md', 'EDITOR.md', 'MAPA_FORMATO.md', 'REVERSING_NOTAS.md', 'ESCENARIOS_NOTAS.md', 'GOLD_NOTAS.md', 'CHANGELOG_3.0.md', 'CHANGELOG_3.1.md', 'CHANGELOG_3.3.md', 'CHANGELOG_3.4.md', 'CHANGELOG_3.5.md', 'CHANGELOG_3.6.md', 'CHANGELOG_3.7.md', 'CHANGELOG_3.8.md', 'CHANGELOG_3.9.md', 'CHANGELOG_4.0.md', 'CHANGELOG_4.1.md', 'tools/MH2_NST_FORMATO.md']
+DOCS = ['USER_GUIDE.md', 'GUIA_DE_USO.md', 'AGENTS.md', 'EDITOR.md', 'MAPA_FORMATO.md', 'REVERSING_NOTAS.md', 'ESCENARIOS_NOTAS.md', 'GOLD_NOTAS.md', 'CHANGELOG_3.0.md', 'CHANGELOG_3.1.md', 'CHANGELOG_3.3.md', 'CHANGELOG_3.4.md', 'CHANGELOG_3.5.md', 'CHANGELOG_3.6.md', 'CHANGELOG_3.7.md', 'CHANGELOG_3.8.md', 'CHANGELOG_3.9.md', 'CHANGELOG_4.0.md', 'CHANGELOG_4.1.md', 'CHANGELOG_4.2.md', 'tools/MH2_NST_FORMATO.md']
 LAUNCHERS = ['Region Editor.bat', 'Scenario Editor.bat', 'Editor (window).bat', 'Scenario Editor (window).bat', 'Game Log.bat']
 SKIP_PY = {'probe2.py', 'probe_regions.py', 'release_jp.py'}  # local tests and publishing tools
 
@@ -84,6 +84,7 @@ jobs:
           Copy-Item -Recurse skill/making-history-modding MHEditor/LLM_GUIDE
           Copy-Item skill/making-history-modding/SKILL.md MHEditor/Making_History_1_and_Gold_Editing_Skill.md
           Copy-Item tools/data/NIFSKOPE-LICENSE.md MHEditor/NIFSKOPE-LICENSE.md
+          Copy-Item USER_GUIDE.md, GUIA_DE_USO.md MHEditor/
           Compress-Archive -Path MHEditor -DestinationPath "MHEditor.$v.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -93,7 +94,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: MHEditor.*.zip
-          body_path: CHANGELOG_4.1.md
+          body_path: CHANGELOG_4.2.md
 """
 
 

@@ -68,6 +68,14 @@ def _i18n():
     return scenario_i18n
 
 
+def _rel_game(path):
+    """Path relative to the game folder; absolute when the scenario is on another drive (relpath raises ValueError)."""
+    try:
+        return os.path.relpath(path, GAME)
+    except ValueError:
+        return path
+
+
 def parse(path):
     import xml_tolerant          # tolerates what the game tolerates (ANSI bytes, stray «&»…) and, otherwise, says which file and line
     return xml_tolerant.parse(path, comments=True)
@@ -714,7 +722,7 @@ class Scenario:
         if shared:
             extra['shared'] = True
         return {'id': s.eid(el), 'type': t, 'name': el.get('name'), 'label': s.label(el),
-                'file': os.path.relpath(s.doc_of.get(el, ''), GAME), 'crumbs': crumbs, 'props': props,
+                'file': _rel_game(s.doc_of.get(el, '')), 'crumbs': crumbs, 'props': props,
                 'children': children, 'extra': extra, 'dirty': sorted(os.path.basename(p) for p in s.dirty)}
 
     def child_summary(self, c):
@@ -1300,9 +1308,10 @@ def create_embargo_event(scen, origin, target, turn=1):
     st = scen.s
     path, notes = _events_doc(scen)
     shared = next(o for o in st.docs[path].getroot().iter('object') if o.get('type') == 'MESharedData')
-    turn = max(0, int(turn))
-    label = 'MOD_%sEmbargo%s_T%d' % (re.sub(r'\W', '', origin), re.sub(r'\W', '', target), turn)
-    ev = ET.fromstring(EMBARGO_EVENT.format(label=label, org=origin, tgt=target, turn=turn, until=turn + 1))
+    turn = max(0, _ev()._int(turn, 'el turno'))
+    label = _ev()._unique_label(scen, 'MOD_%sEmbargo%s_T%d' % (re.sub(r'\W', '', origin), re.sub(r'\W', '', target), turn))
+    x = _ev()._x
+    ev = ET.fromstring(EMBARGO_EVENT.format(label=label, org=x(origin), tgt=x(target), turn=turn, until=turn + 1))
     st.attach(ev, shared, path=path)
     notes.append('evento %s añadido (embargo de %s a %s en el turno %d)' % (label, origin, target, turn))
     return st.eid(ev), notes
@@ -1631,8 +1640,9 @@ PROTECT_EVENT = """<object type="ScriptedEventDef" name="objScriptedEventDefs">
 	<object type="ArgumentList" name="objArgLists"><property name="strName" value="Display Data"/></object>
 </object>"""
 
-PROTECT_NOT_AT_WAR = """			<object type="AccessorIsAtWar" name="objAccessors"><property name="pathOutput" value="{{bool:Single}}scratch.bProtectorAtWar"/><property name="nCountryID" inheritFrom="{{Object:Single:Country}}scratch.objCountryProtector.nCountryID"/><property name="nEnemyCountryID" inheritFrom="{{Object:Single:Country}}scratch.objCountryAggressor.nCountryID"/></object>
-			<object type="RuleDefExpression" name="objRules"><property name="expRession" value="!{{bool:Single}}scratch.bProtectorAtWar"/></object>
+# passed to format() as an argument, not formatted itself: single braces («{{bool…}}» reached the XML and the game refused the file)
+PROTECT_NOT_AT_WAR = """			<object type="AccessorIsAtWar" name="objAccessors"><property name="pathOutput" value="{bool:Single}scratch.bProtectorAtWar"/><property name="nCountryID" inheritFrom="{Object:Single:Country}scratch.objCountryProtector.nCountryID"/><property name="nEnemyCountryID" inheritFrom="{Object:Single:Country}scratch.objCountryAggressor.nCountryID"/></object>
+			<object type="RuleDefExpression" name="objRules"><property name="expRession" value="!{bool:Single}scratch.bProtectorAtWar"/></object>
 """
 
 
@@ -1647,24 +1657,25 @@ def create_protection_event(scen, protector, protected, aggressor, action='war',
         raise ValueError('protector, protegido y agresor deben ser tres países distintos')
     if action not in ('war', 'embargo'):
         raise ValueError('la reacción es guerra o embargo')
-    pct = max(1, min(100, int(pct)))
+    pct = max(1, min(100, _ev()._int(pct, 'la probabilidad')))
+    x = _ev()._x
     if action == 'war':
         act = ('\t\t<object type="ActProposeDeclareWar" name="objActions"><property name="strPlayer" value="%s"/><property name="strFromCountry" value="%s"/>'
-               '<property name="strToCountry" value="%s"/></object>' % (protector, protector, aggressor))
+               '<property name="strToCountry" value="%s"/></object>' % (x(protector), x(protector), x(aggressor)))
         extra = PROTECT_NOT_AT_WAR
         eff = '%s declares war on %s (protecting %s)' % (protector, aggressor, protected)
     else:
         act = ('\t\t<object type="ActSetTradeRelations" name="objActions"><property name="strPlayer" value="%s"/><property name="strCountry" value="%s"/>'
-               '<property name="eTradeRelations" value="TRADE_RELATIONS_EMBARGOED"/></object>' % (protector, aggressor))   # strPlayer: who embargoes
+               '<property name="eTradeRelations" value="TRADE_RELATIONS_EMBARGOED"/></object>' % (x(protector), x(aggressor)))   # strPlayer: who embargoes
         extra = ''
         eff = '%s embargoes %s (protecting %s)' % (protector, aggressor, protected)
     st = scen.s
     path, notes = _events_doc(scen)
     shared = next(o for o in st.docs[path].getroot().iter('object') if o.get('type') == 'MESharedData')
     w = lambda x: re.sub(r'\W', '', x)
-    label = 'MOD_%sProtects%sFrom%s_%s' % (w(protector), w(protected), w(aggressor), action)
-    ev = ET.fromstring(PROTECT_EVENT.format(label=label, prot=protector, pro=protected, agg=aggressor, pct=pct, extra=extra,
-                                            effect_label=eff, action=act))
+    label = _ev()._unique_label(scen, 'MOD_%sProtects%sFrom%s_%s' % (w(protector), w(protected), w(aggressor), action))
+    ev = ET.fromstring(PROTECT_EVENT.format(label=label, prot=x(protector), pro=x(protected), agg=x(aggressor), pct=pct, extra=extra,
+                                            effect_label=x(eff), action=act))
     st.attach(ev, shared, path=path)
     notes.append('evento %s añadido: si %s ataca a %s, %s %s (%d %% por turno)' % (
         label, aggressor, protected, protector, 'le declara la guerra' if action == 'war' else 'le embarga', pct))

@@ -1,18 +1,20 @@
 ---
 name: making-history-modding
-description: Mod Making History 1 (The Calm and The Storm) and Making History Gold with MHEditor 4.1 - where the games, scenarios and regionpacks live, starting the editor (MHEditor.exe, .bat launchers, python tools/editor_server.py, HTTP API), converting regionpacks and scenarios between MH1 and Gold, importing from MH2/TGW/SWW/HOI4/EU4/Pax Historia, editing regions, events (strPlayer), 3D models, scenario XML, regions.bin/borders.brd/regions.nts map formats (u_flag), and fixing "Error creating game". Use for any Making History / MH Gold modding, scenario, map, event or model task.
+description: Mod Making History 1 (The Calm and The Storm) and Making History Gold with MHEditor 4.2 - where the games, scenarios and regionpacks live, starting the editor (MHEditor.exe, .bat launchers, python tools/editor_server.py, HTTP API), converting regionpacks and scenarios between MH1 and Gold, importing from MH2/TGW/SWW/HOI4/EU4/Pax Historia, editing regions, events (strPlayer), 3D models, scenario XML, regions.bin/borders.brd/regions.nts map formats (u_flag), and fixing "Error creating game". Use for any Making History / MH Gold modding, scenario, map, event or model task.
 ---
 
-# Making History 1 & Gold modding with MHEditor 4.1
+# Making History 1 & Gold modding with MHEditor 4.2
 
 This guide is written for an LLM agent with shell access. Flags are copied from each tool's `argparse`; the commands were
-tested on MHEditor 4.1 (source) against scratch copies (the long map-building scripts only with `--help`). When a step says
+tested on MHEditor 4.2 (source) against scratch copies (the long map-building scripts only with `--help`). When a step says
 "GUI", a human (or you through the HTTP API, see below) clicks it in the editor.
 
 **Where this guide is:** in the release zip, the folder `MHEditor\LLM_GUIDE\` (this `SKILL.md` + `reference\*.md`);
 `MHEditor\Making_History_1_and_Gold_Editing_Skill.md` is a copy of this file only, so read the `reference/...` files from
 `LLM_GUIDE\reference\`. In the source repository it is `skill/making-history-modding/`. As a Claude Code skill, copy the
 folder to `~/.claude/skills/making-history-modding/`.
+
+**Human users:** read `USER_GUIDE.md` (English) or `GUIA_DE_USO.md` (español) instead, next to `MHEditor.exe` in the zip.
 
 ## The games
 | | MH1 | Gold |
@@ -59,8 +61,8 @@ Editor data folder (`MH_ROOT`; the source checkout root, or for the .exe the fol
 ## Starting the editor
 **Compiled** (release zip `MHEditor.<version>.zip`): run `MHEditor\MHEditor.exe` (Windows 10/11, WebView2). Menu
 *Editors*: Map (regions), Scenarios, Images, 3D models. It serves on `http://localhost:8765` (env `MH_PORT` changes it).
-The .exe has **no Python**: the `tools/*.py` commands in this guide need the source. With only the .exe, use the GUI or the
-HTTP API below.
+The .exe has **no Python**: the `tools/*.py` commands in this guide need the source. With only the .exe, use the GUI, the
+HTTP API or the MCP server (`MHEditor.exe --mcp`) below.
 
 **Source** (GitHub repo, Python 3.12+): `pip install -r requirements.txt` (pywebview, shapely, numpy, Pillow, pyinstaller), then
 one of:
@@ -110,6 +112,53 @@ A POST without the token gets HTTP 403. Useful routes (all tested):
 | `POST /api/scen/convert {name, to, out, colors, infra, units_only, complete_new, remove_partisan_event, skip_images, regionpack}` | MH1<->Gold scenario conversion (`out` absolute = anywhere; relative = target game's scenarios) |
 | `GET /api/xconvert/check?scen=&pack=` / `POST /api/xconvert {scen, scen_out, pack, pack_out, skip_images}` | region editor «Convert to Gold/MH1» (writes into the other game) |
 
+## MCP server (AI clients use the editor directly)
+`MHEditor.exe --mcp` (or `python tools/mh_mcp.py` from source) is a Model Context Protocol server over stdio: an MCP
+client starts it and calls its tools. It runs the editor's own code in its own process, with no window and no HTTP
+server. Options: `--juego mh1|gold` (default: the game last chosen in the editor); for tests, `--escenarios DIR` (scenario
+copies) and `--salida DIR` (where conversions go). Env `MH_ROOT` = data folder. Logs go to stderr (or `logs\mcp.log`). Full reference with example calls: `reference/mcp.md`.
+
+Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`; Cursor `.cursor/mcp.json`, Cline and Windsurf use the same
+`mcpServers` shape):
+```json
+{ "mcpServers": { "mheditor": { "command": "C:\\path\\to\\MHEditor\\MHEditor.exe", "args": ["--mcp"] } } }
+```
+From source: `"command": "python", "args": ["C:\\path\\to\\making-history\\tools\\mh_mcp.py"]`. Add `"--juego", "gold"` to
+`args` or `"env": {"MH_ROOT": "C:\\path\\to\\data"}` if needed.
+Claude Code: `claude mcp add --scope user mheditor -- "C:\path\to\MHEditor\MHEditor.exe" --mcp` (check with `claude mcp list`).
+With a data folder, `-e` goes AFTER the server name (it takes several values and would swallow the name):
+`claude mcp add --scope user mheditor -e MH_ROOT=C:\path\to\data -- "C:\path\to\MHEditor\MHEditor.exe" --mcp`.
+VS Code `.vscode/mcp.json`: `{ "servers": { "mheditor": { "type": "stdio", "command": "C:\\path\\to\\MHEditor\\MHEditor.exe", "args": ["--mcp"] } } }`.
+
+| Tool | Does | Writes |
+|---|---|---|
+| `game_info` | games found, current game, folders, SWW install, version, GUI editor running | no |
+| `list_scenarios {game}` / `list_regionpacks {game}` | scenarios (detected game, regionpack) / packs and who uses them | no |
+| `scenario_summary {scenario}` | regionpack, year, countries, regions, partisans, tilt, shared files, unsaved files | no |
+| `validate_scenario {scenario, object_id, offset, max_issues}` | Validate; a `list_id`, each issue an `index`, fixable ones `fix_kind` + `choices` | no |
+| `lint_events {scenario, prefix}` | event/AI checks only (strPlayer, types, region lists, wars, AI percents) | no |
+| `apply_fix {scenario, list_id, issue, choice, new_region}` | the fix button of issue `index` of list `list_id` (`evplayer` = Set strPlayer on all actions); returns the renumbered list with a new `list_id` | memory |
+| `pack_sync {scenario, pack, apply, switch, pop_mode, offset, max_items}` | Adapt to a regionpack: plan (paged), or apply | memory |
+| `save_scenario {scenario, mode, new_name, confirm, ignore_pack, defaults_mode}` | `new` = copy to a new folder with the changes; `in_place` needs `confirm: true` and is refused while the GUI has the scenario open; `discard` | yes |
+| `convert_scenario {game, scenario, to, out_name, regionpack, ...}` | MH1<->Gold into a new folder + self-check | new folder |
+| `check_conversion {game, scenario, source_game, source_scenario}` | `convert_scenario.py --comprobar` | no |
+| `port_regionpack {game, pack, out_name}` | regionpack to the other game, new folder | new folder |
+| `list_scenario_files {scenario, subdir, offset, max_items}` / `read_scenario_file {scenario, path, offset, max_bytes}` | files of one scenario folder (no paths outside it) | no |
+| `game_log {action: start/stop/status/report, file}` | record the game's debug output / analyse `logs\juego_*.log` | logs only |
+| `job_status {job}` | result of a call that answered `{"job": N, "running": true}` | no |
+
+Rules: scenarios and packs are given by **name** (never a path). A `game` argument on a scenario tool switches the server's
+game (it stays the default), which is refused while there are unsaved changes; `list_scenarios` / `list_regionpacks` only
+read. `apply_fix` and `pack_sync apply` only change memory: run `save_scenario`. `apply_fix` needs the `list_id` of the
+latest list: every fix renumbers the issues, and an index of an older list is refused. A call longer than about 40 s (first
+load of a big scenario, conversions, ports) answers `{"job": N, "running": true}`: call `job_status {job: N}` until it
+returns the result; other tools are refused meanwhile. If the client closes the connection meanwhile, the server finishes
+that call before it exits (a conversion is not left half-made), unless the client kills it. A `pack_sync` plan is computed
+once (it can take many minutes on a big pack) and later pages come from memory. Replies are capped (about 50,000
+characters): page with `offset` / `max_issues` / `max_items` / `max_bytes`; a Validate page can end early, so continue at
+`next_offset` while `more` is true. Messages are English where the editor has a translation, otherwise Spanish.
+Map checks use the installed regionpack, not unsaved region-editor edits.
+
 ## Safety rules
 - **Work on copies.** Copy the scenario (or pack) to a scratch folder, run the tools there (`--escenarios`, `--salida`,
   `--out`), and write to the game only when the user asked for that Save / Install / conversion.
@@ -143,3 +192,4 @@ A POST without the token gets HTTP 403. Useful routes (all tested):
 - `reference/scenario-xml.md` — the files of a scenario and their validity rules.
 - `reference/map-format.md` — regions.bin (incl. **u_flag**), borders.brd, regions.nts, terrain textures.
 - `reference/load-errors.md` — game log message → cause → fix.
+- `reference/mcp.md` — the MCP server: client setup (Claude Desktop, Claude Code, VS Code, others), every tool with arguments and example calls, safety rules.

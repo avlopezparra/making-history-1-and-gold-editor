@@ -1,4 +1,4 @@
-# Making History 1 & Gold Editor 4.1
+# Making History 1 & Gold Editor 4.2
 
 <img width="1672" height="941" alt="297d7030-6196-423d-8a65-2a72f5bccb2a copia" src="https://github.com/user-attachments/assets/64a68a15-553d-413e-b5d8-0cd624c27aed" />
 
@@ -25,7 +25,7 @@ It is recomendable to also use this editor with a Code AI LLM such as Claude Cod
 - **Report bugs:** alopezcl@protonmail.com (or open an issue)
 - **Donations:** [Paypal](https://www.paypal.com/paypalme/alopcl)
 
-Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.1**.
+Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.2**.
 
 ## What it does
 - **Region editor**: move nodes, draw, cut, merge, create, rename and delete regions; topology-safe shape changes; installs the
@@ -38,8 +38,9 @@ Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.1**.
   For AI coding agents (Claude Code, Codex...): [AGENTS.md](AGENTS.md).
 
 ## Use the program (nothing to install)
-Download **MHEditor.<version>.zip** (e.g. MHEditor.4.1.zip) from [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/), unzip it and run
+Download **MHEditor.<version>.zip** (e.g. MHEditor.4.2.zip) from [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/), unzip it and run
 `MHEditor.exe` (Windows 10/11 64-bit; uses WebView2, already included in Windows 11).
+**How to use it:** [USER_GUIDE.md](USER_GUIDE.md) (English) · [GUIA_DE_USO.md](GUIA_DE_USO.md) (español), also inside the zip.
 The zip also contains **`LLM_GUIDE\`**: step-by-step Markdown instructions that an AI assistant (Claude Code, Codex, ChatGPT…)
 can follow to use the editor and its tools: converting regionpacks and scenarios between MH1 and Gold, importing from other
 games, events, 3D models, load errors. Point your assistant to `LLM_GUIDE\SKILL.md` first.
@@ -76,6 +77,20 @@ as `MHEditor\LLM_GUIDE\`.
 Install it by copying the folder to `~/.claude/skills/` (Windows: `%USERPROFILE%\.claude\skills\`), so you end up with
 `~/.claude/skills/making-history-modding/SKILL.md`; Claude Code picks it up in new sessions.
 
+## Connect an AI (MCP server)
+AI assistants that speak the Model Context Protocol (Claude Desktop, Claude Code, Cursor, VS Code...) can use the editor
+directly: validate scenarios, repair events (strPlayer), convert MH1 <-> Gold, port regionpacks, read the game log. Add
+`MHEditor.exe --mcp` as an MCP server in the client, e.g. in Claude Code:
+```
+claude mcp add --scope user mheditor -- "C:\path\to\MHEditor\MHEditor.exe" --mcp
+```
+or in Claude Desktop's `claude_desktop_config.json`:
+```json
+{ "mcpServers": { "mheditor": { "command": "C:\\path\\to\\MHEditor\\MHEditor.exe", "args": ["--mcp"] } } }
+```
+From source the command is `python tools/mh_mcp.py`. Setup for other clients, every tool and the safety rules:
+[skill/making-history-modding/reference/mcp.md](skill/making-history-modding/reference/mcp.md) (`LLM_GUIDE\reference\mcp.md` in the zip).
+
 **Troubleshooting**
 - *"An editor is already open..."*: a server already uses that port; open it in the browser or close it first.
 - *Game not found*: check the folder contains `Modern Europe`, or set `MH_GAME_MH1` / `MH_GAME_GOLD` / `MH_STEAM_COMMON`.
@@ -98,6 +113,7 @@ no incluye archivos del juego.
 - **Descargas y actualizaciones:** [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/) ·
   **Discord:** https://discord.com/invite/gFJyCjWEnr · **Errores:** alopezcl@protonmail.com
 - **Sin instalar nada:** descarga `MHEditor.<versión>.zip`, descomprímelo y abre `MHEditor.exe`.
+- **Cómo se usa:** [GUIA_DE_USO.md](GUIA_DE_USO.md) (también dentro del zip).
 - **Desde el código:** Python 3.12+, `pip install -r requirements.txt`, doble clic en `Region Editor.bat` y abre
   http://localhost:8765 (regiones) o http://localhost:8765/scenario (escenarios).
 - El editor **solo escribe en la carpeta del juego al Guardar o Instalar**. Haz una copia de seguridad antes de empezar.

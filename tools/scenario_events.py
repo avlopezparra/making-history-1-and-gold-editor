@@ -638,6 +638,23 @@ def _w(x):
     return re.sub(r'\W', '', x or '')
 
 
+def _int(v, what):
+    """int() with a message the editor can show (the AI chat and hand-typed forms can send anything)."""
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        raise ValueError('%s debe ser un número' % what) from None
+
+
+def _unique_label(s, base):
+    """base, or base_2, base_3… if an event (or its _Decision) already uses it: a repeated label is a Validate error (M_DUP)."""
+    used = {prop(e, 'strTypeLabel') for e in s.all_types(EVENT_TYPES)}
+    lab, k = base, 2
+    while lab in used or lab + '_Decision' in used:
+        lab, k = '%s_%d' % (base, k), k + 1
+    return lab
+
+
 def _country_set(label, names):
     """Condition «these countries exist and are not surrendered» (and leaves their variables for the effects)."""
     acc, rules = [], []
@@ -663,14 +680,15 @@ def _when_set(w):
                     '<object type="AccessorGetCurrentDate" name="objAccessors"><property name="pathOutput" value="{Date:Single}scratch.dateGameDate"/></object>'
                     '<object type="RuleDefExpression" name="objRules"><property name="expRession" value="{Date:Single}scratch.dateGameDate GTE %s"/></object>' % w['date'])
     if w.get('turn'):
-        return _set('Turn is %d or later' % int(w['turn']),
+        n = _int(w['turn'], 'el turno')
+        return _set('Turn is %d or later' % n,
                     '<object type="AccessorGetCurrentTurn" name="objAccessors"><property name="pathOutput" value="{int:Single}scratch.nGameTurn"/></object>'
-                    '<object type="RuleDefExpression" name="objRules"><property name="expRession" value="{int:Single}scratch.nGameTurn GTE %d"/></object>' % int(w['turn']))
+                    '<object type="RuleDefExpression" name="objRules"><property name="expRession" value="{int:Single}scratch.nGameTurn GTE %d"/></object>' % n)
     return ''
 
 
 def _chance_set(pct):
-    pct = int(pct or 100)
+    pct = _int(pct or 100, 'la probabilidad')
     if pct >= 100:
         return ''
     return _set('Random %d percent' % pct,
@@ -741,6 +759,13 @@ def _action(spec, owner):
     if k in ('war', 'embargo', 'lift', 'pact', 'access') and not g('from', owner):
         # strPlayer (the acting country) is required by these actions; an event «for all countries» has no own country
         raise ValueError('elige el país que actúa (el evento no tiene un país propio)')
+    if k == 'independence' and not g('to'):
+        # the new country is not in «must» (it usually doesn't exist yet): a blank «(elige)» would write strToCountry=""
+        raise ValueError('elige el país')
+    if k in ('war', 'embargo', 'lift', 'pact', 'access', 'dip', 'annex', 'independence'):
+        x, y = {'dip': ('a', 'b'), 'annex': ('winner', 'loser')}.get(k, ('from', 'to'))
+        if g(x, owner) is not None and g(x, owner) == g(y):
+            raise ValueError('elige dos países distintos')
     if k == 'war':
         a, b = g('from', owner), g('to')
         # strPlayer = the proposing player: without it the treaty fails, the decision stays unanswered and the turn hangs
@@ -759,7 +784,7 @@ def _action(spec, owner):
         return ('<object type="ActSetCountryGov" name="objActions"><property name="strCountry" value="%s"/><property name="strGovType" value="%s"/></object>' % (_x(g('country', owner)), _x(g('gov'))),
                 [g('country', owner)], [], [], '%s becomes %s' % (g('country', owner), g('gov')))
     if k == 'resource':
-        n = int(g('amount', 0))
+        n = _int(g('amount', 0), 'la cantidad')
         xml = '<object type="ActIncResourceStock" name="objActions"><property name="strCountry" value="%s"/><property name="strResource" value="%s"/><property name="nIncrement" value="%d"/></object>' % (_x(g('country', owner)), _x(g('resource')), n)
         must = [g('country', owner)]
         if g('from'):
@@ -789,8 +814,8 @@ def _action(spec, owner):
             raise ValueError('elige la región donde aparecen las unidades')
         return ('<object type="ActDevCreateUnits" name="objActions"><property name="strCountryName" value="%s"/><property name="strUnitTemplate" value="%s"/>'
                 '<property name="strRegionName" value="%s"/><property name="strUnitName" value="%s"/><property name="nNumUnits" value="%d"/></object>'
-                % (_x(g('country', owner)), _x(g('template')), _x(g('region')), _x(g('name', 'New Army')), int(g('n', 1))),
-                [g('country', owner)], [], [], '%s raises %s %s' % (g('country', owner), g('n', 1), g('template')))
+                % (_x(g('country', owner)), _x(g('template')), _x(g('region')), _x(g('name', 'New Army')), _int(g('n', 1), 'la cantidad de unidades')),
+                [g('country', owner)], [g('region')], [], '%s raises %s %s' % (g('country', owner), g('n', 1), g('template')))
     if k == 'flag':
         if not g('flag'):
             raise ValueError('elige la bandera')
@@ -804,7 +829,15 @@ def _action(spec, owner):
     if k in ('transfer', 'control'):
         to, frm, r = g('to', owner), g('from'), g('region')
         if r:
-            reg, regs, extra = '{Object:Single:Region}scratch.objRegion%s' % _w(r), [r], []
+            # the game rejects giving a region to its current owner/controller («… that already controls it»): the whole
+            # choice fails and a human can't close the window (1122 Venezuela). Same guard as ScenarioDefaults sharedData.xml
+            reg, regs = '{Object:Single:Region}scratch.objRegion%s' % _w(r), [r]
+            fld = 'nOwnerID' if k == 'transfer' else 'nControllerID'
+            extra = [_set('%s is not already %s by %s' % (r, 'owned' if k == 'transfer' else 'controlled', to),
+                          '<object type="RuleDefExpression" name="objRules"><property name="expRession" value="%s.%s != '
+                          '{Object:Single:Country}scratch.objCountry%s.nCountryID"/></object>' % (reg, fld, _w(to)))]
+        elif frm and frm == to:
+            raise ValueError('la región saldría de %s para volver a %s: elige otro país' % (frm, to))
         elif frm:                                         # a random region that frm owns and controls
             reg, regs = '{Object:Single:Region}scratch.objRegionRandom%s' % _w(frm), []
             cf = '{Object:Single:Country}scratch.objCountry%s' % _w(frm)
@@ -820,7 +853,7 @@ def _action(spec, owner):
                 '<property name="nNewCountryID" inheritFrom="{Object:Single:Country}scratch.objCountry%s.nCountryID"/></object>' % (act, reg, _w(to)),
                 [to], regs, extra, '%s %s %s' % (r or 'a random region of %s' % frm, 'passes to' if k == 'transfer' else 'is occupied by', to))
     if k == 'output':
-        c, n = g('country', owner), int(g('amount', 1))
+        c, n = g('country', owner), _int(g('amount', 1), 'el cambio')
         cv = '{Object:Single:Country}scratch.objCountry%s' % _w(c)
         out = '{Object:Single:Producer}scratch.objRandomProducer%s' % _w(c)
         extra = [_set('Random producer of %s' % c, _country_acc(c) +
@@ -832,7 +865,7 @@ def _action(spec, owner):
         return ('<object type="%s" name="objActions"><property name="nGOID" inheritFrom="%s.nGameObject"/><property name="nAmount" value="%d"/></object>' % (t, out, abs(n)),
                 [c], [], extra, 'a random producer of %s %+d output' % (c, n))
     if k == 'ipu':
-        r, city, n = g('region'), g('city'), int(g('amount', 1))
+        r, city, n = g('region'), g('city'), _int(g('amount', 1), 'el IPU')
         if not r or not city:
             raise ValueError('elige la región y la ciudad')
         cv = '{Object:Single:City}scratch.objCity%s' % _w(city)
@@ -849,7 +882,7 @@ def _action(spec, owner):
         if n in (None, '', '0', 0):
             # ActDevCompleteResearchProject is a debug action no official scenario uses (Validate M_DEV): points only
             raise ValueError('escribe los puntos de investigación (+/−)')
-        n = int(n)
+        n = _int(n, 'los puntos')
         t = 'ActIncResearchProjectPoints' if n > 0 else 'ActDecResearchProjectPoints'
         return ('<object type="%s" name="objActions"><property name="strCountry" value="%s"/><property name="strProjectName" value="%s"/><property name="nAmount" value="%d"/></object>'
                 % (t, _x(c), _x(proj), abs(n)), [c], [], [], '%s %+d points in %s' % (c, n, proj))
@@ -869,7 +902,15 @@ def _action(spec, owner):
     if k == 'unpact':
         b = g('to')
         return ('<object type="ActCancelDefensePact" name="objActions"><property name="strPlayer" inheritFrom="{Object:Single:Player}scratch.objPlayer.strName"/>'
-                '<property name="strCountry" value="%s"/></object>' % _x(b), [b], [], [], 'cancels the defense pact with %s' % b)
+                '<property name="strCountry" value="%s"/></object>' % _x(b), [b], [],
+                # without a pact the action fails («error running TSPAlliance DoUndo»), the AI's choice fails and the turn never ends (evtest 12-04)
+                # same guard as ScenarioDefaults GENERIC_YugoslaviaCoup (AccessorIsAllied)
+                [_set('Player is allied with %s' % b, _country_acc(b) +
+                      '<object type="AccessorIsAllied" name="objAccessors"><property name="pathOutput" value="{bool:Single}scratch.bAllied%s"/>'
+                      '<property name="nCountryID" inheritFrom="{Object:Single:Player}scratch.objPlayer.objCountry.nCountryID"/>'
+                      '<property name="nAllyID" inheritFrom="{Object:Single:Country}scratch.objCountry%s.nCountryID"/></object>'
+                      '<object type="RuleDefExpression" name="objRules"><property name="expRession" value="{bool:Single}scratch.bAllied%s"/></object>'
+                      % (_w(b), _w(b), _w(b)))], 'cancels the defense pact with %s' % b)
     if k == 'posture':
         c, pos, ag = g('country', owner), g('position'), g('aggression')
         if not pos and ag is None:
@@ -881,16 +922,25 @@ def _action(spec, owner):
                     '<property name="ePosition" value="PLAYER_INTERNATIONAL_POSITION__%s"/></object>' % (cv, _x(pos)))
         if ag is not None:
             xml += ('<object type="ActSetCountryAggressiveNature" name="objActions"><property name="nCountryID" inheritFrom="%s"/>'
-                    '<property name="nAggression" value="%d"/></object>' % (cv, int(ag)))
+                    '<property name="nAggression" value="%d"/></object>' % (cv, _int(ag, 'la agresividad')))
         return xml, [c], [], [], '%s changes its stance' % c
     if k == 'dip':
         a, b = g('a', owner), g('b')
         return ('<object type="ActIncDipRelations" name="objActions"><property name="nSourceCountryID" inheritFrom="{Object:Single:Country}scratch.objCountry%s.nCountryID"/>'
-                '<property name="nTargetCountryID" inheritFrom="{Object:Single:Country}scratch.objCountry%s.nCountryID"/><property name="nAmount" value="%d"/></object>' % (_w(a), _w(b), int(g('amount', 100))),
+                '<property name="nTargetCountryID" inheritFrom="{Object:Single:Country}scratch.objCountry%s.nCountryID"/><property name="nAmount" value="%d"/></object>' % (_w(a), _w(b), _int(g('amount', 100), 'el cambio')),
                 [a, b], [], [], 'Relations %s - %s change' % (a, b))
     if k == 'none':
         return '', [], [], [], ''
     raise ValueError('efecto desconocido: %s' % k)
+
+
+def _one_move_per_region(xml):
+    """A region may change hands only once per choice: the second transfer/occupation finds it already done, the game
+    rejects the whole choice and the window can't be closed (1122 Venezuela: peace returned the regions first)."""
+    moved = re.findall(r'inheritFrom="(\{Object:Single:Region\}scratch\.objRegion\w+)\.nRegionID"', xml)
+    if len(moved) != len(set(moved)):
+        raise ValueError('esa región ya cambia de manos en esta elección: el segundo traspaso fallaría («already controls it») '
+                         'y la ventana no se podría cerrar')
 
 
 def event_add(s, i, what, spec, choice=None):
@@ -921,9 +971,13 @@ def event_add(s, i, what, spec, choice=None):
             raise ValueError('ese efecto no hace nada')
         for c in must:                                    # same checks as create_decision: no action with an empty or unknown country
             if not c:
-                raise ValueError('falta un país en el efecto «%s»' % spec.get('type'))
+                raise ValueError('elige el país')
             if c not in s.countries():
                 raise ValueError('no existe el país «%s»' % c)
+        land = {prop(r, 'strName') for r in s.regions(sea=None if spec.get('type') == 'units' else False)}   # units: land or sea (fleets)
+        for r in regs:
+            if r not in land:
+                raise ValueError('no existe la región «%s»' % r)
         need =[c for c in dict.fromkeys(x for x in must if x) if '{Object:Single:Country}scratch.objCountry' + _w(c) not in have]
         if need:                                          # effects use the countries' variables: they are read in the conditions
             xmls.append(_country_set('%s exist' % ', '.join(need), need))
@@ -936,6 +990,7 @@ def event_add(s, i, what, spec, choice=None):
         else:
             holder, name = el, 'objEffects'
         ce = next((c for c in objs(holder) if c.get('type') == 'CustomEffectDefActions' and c.get('name') == name), None)
+        _one_move_per_region((ET.tostring(ce, encoding='unicode') if ce is not None else '') + xml)
         if ce is None:
             ce = ET.Element('object', {'type': 'CustomEffectDefActions', 'name': name})
             ET.SubElement(ce, 'property', {'name': 'strLabel', 'value': (prop(holder, 'strLabel') or prop(el, 'strTypeLabel') or 'Effect') + ' Effects'})
@@ -998,12 +1053,18 @@ def _cede(s, spec, owner):
     frm, own, cede = spec.get('from') or owner, s.region_owners() if hasattr(s, 'region_owners') else None, {}
     if own is None:
         own = {sc.prop(r, 'strName'): n for n, c in s.countries().items() for r in sc.objs(c) if r.get('type') == 'Region'}
+    hist = []
     for h in s.all('HistoricCountry'):
         if sc.prop(h, 'strCountry') == spec['to']:
             for k in sc.objs(h):
                 r = sc.prop(k, 'strRegion')
+                hist.append(r)
                 if r and own.get(r) and own[r] not in (frm, spec['to']):
                     cede.setdefault(own[r], []).append(r)
+    # the game only hands over the new country's historic regions: with none held by the grantor nothing happens (evtest 12-04 Slovakia)
+    if not cede and not any(own.get(r) == frm for r in hist):
+        raise ValueError('%s no tiene regiones históricas en manos de %s: la independencia no le daría ninguna región. '
+                         'Añádelas en «Regiones históricas»' % (spec['to'], frm))
     return dict(spec, _cede=cede) if cede else spec
 
 
@@ -1049,14 +1110,10 @@ def create_decision(s, owner, title, text, choices, when=None, pct=100, ai_choic
     st = s.s
     path, notes = sc._events_doc(s)
     shared = next(o for o in st.docs[path].getroot().iter('object') if o.get('type') == 'MESharedData')
-    used = {prop(e, 'strTypeLabel') for e in s.all_types(EVENT_TYPES)}
-    base = label or 'MOD_%s_%s' % (_w(owner), _w(title)[:40] or 'Event')
-    lab, k = base, 2
-    while lab in used or lab + '_Decision' in used:
-        lab, k = '%s_%d' % (base, k), k + 1
+    lab = _unique_label(s, label or 'MOD_%s_%s' % (_w(owner), _w(title)[:40] or 'Event'))
     dec = lab + '_Decision'
     must, regs, extra, ch_xml = [owner], [], list(extra_conditions or []), []
-    labels = []
+    labels, passive, fleet_ok = [], None, set()
     for n, ch in enumerate(choices):
         acts, effs = [], []
         for spec in ch.get('effects') or []:
@@ -1065,27 +1122,37 @@ def create_decision(s, owner, title, text, choices, when=None, pct=100, ai_choic
                 if c and c not in countries:
                     raise ValueError('no existe el país «%s»' % c)
                 if not c:
-                    raise ValueError('falta un país en el efecto «%s»' % spec.get('type'))
+                    raise ValueError('falta elegir un país en la elección %d' % (n + 1))
             acts.append(xml)
             effs.append(eff)
             must += [c for c in m if c and c in countries and c not in must]
             regs += [x for x in r if x not in regs]
+            fleet_ok |= set(r) if spec.get('type') == 'units' else set()      # units may appear at sea (fleets)
             extra += [x for x in ex if x not in extra]
+        _one_move_per_region(''.join(acts))
         cl = 'Choice%d_%s' % (n + 1, _w(ch.get('title'))[:30] or 'OK')
         while cl in labels:
             cl += 'x'
         labels.append(cl)
+        if passive is None and not any(acts):
+            # a human who doesn't answer gets the passive choice, as in ScenarioDefaults (strDefaultChoicePlayer = DoNothing)
+            passive = cl
         eff_xml = ('<object type="CustomEffectDefActions" name="objChoiceEffects"><property name="strLabel" value="%s"/>%s</object>'
                    % (_x('; '.join(e for e in effs if e) or ch.get('title') or 'OK'), ''.join(acts))) if any(acts) else ''
         ch_xml.append('<object type="PlayerDecisionChoiceDefCustom" name="objChoiceDefs"><property name="strLabel" value="%s"/>%s%s</object>'
                       % (cl, _arg_list(ch.get('title') or 'OK', ch.get('desc') or '', ''), eff_xml))
-    land = {prop(r, 'strName') for r in s.regions(sea=False)}
+    land, allr = {prop(r, 'strName') for r in s.regions(sea=False)}, {prop(r, 'strName') for r in s.regions()}
     for r in regs:
-        if r not in land:
+        if r not in (allr if r in fleet_ok else land):
             raise ValueError('no existe la región «%s»' % r)
     exist = _country_set('Countries exist', must) + _region_set(regs)
     conds = _when_set(when) + _chance_set(pct) + exist + ''.join(extra)
-    ai_i = max(0, min(len(labels) - 1, int(ai_choice or 0)))
+    # the decision runs in its own scratch space: the lookups an effect reads (random producer/region, city, ceded regions)
+    # go in it too, or the action gets NULL («Failed to get GO with id -1»), the choice fails and the turn never ends
+    used = ''.join(ch_xml)
+    exist += ''.join(x for x in extra if any(v in used for v in re.findall(r'name="pathOutput" value="([^"]+)"', x)))
+    ai_i = max(0, min(len(labels) - 1, _int(ai_choice or 0, 'la elección de la IA')))
+    passive = passive or labels[ai_i]
     ev = ('<object type="ScriptedEventDef" name="objScriptedEventDefs"><property name="strTypeLabel" value="%s"/>'
           '<property name="pathPlayer" value="{Object:Single:Player}scratch.objPlayer"/>'
           '<object type="PlayerGenNames" name="objPlayerGen"><property name="strName" value="%s"/></object>'
@@ -1101,7 +1168,7 @@ def create_decision(s, owner, title, text, choices, when=None, pct=100, ai_choic
     pdef = ('<object type="PlayerDecisionDef" name="objPlayerDecisionDefs"><property name="pathPlayer" value="{Object:Single:Player}scratch.objPlayer"/>'
             '<property name="strTypeLabel" value="%s"/><property name="strDefaultChoice" value="%s"/><property name="nDefaultChoicePercent" value="%d"/>'
             '<property name="strDefaultChoicePlayer" value="%s"/>%s%s%s</object>'
-            % (_x(dec), labels[ai_i], max(0, min(100, int(ai_pct))), labels[0], exist, ''.join(ch_xml), _arg_list(title or lab, text or '')))
+            % (_x(dec), labels[ai_i], max(0, min(100, _int(ai_pct, 'el % de la IA'))), passive, exist, ''.join(ch_xml), _arg_list(title or lab, text or '')))
     ids = []
     for xml in (ev, trig, pdef):
         e = ET.fromstring(xml)
@@ -1112,20 +1179,20 @@ def create_decision(s, owner, title, text, choices, when=None, pct=100, ai_choic
     return ids[0], notes
 
 
-TEMPLATE_KINDS = ('war', 'embargo', 'gov', 'resource', 'units', 'culture', 'independence', 'decision', 'liberate')
+TEMPLATE_KINDS = ('war', 'embargo', 'gov', 'resource', 'units', 'independence', 'decision', 'liberate')
 
 
 def create_template(s, kind, p):
     """Templates of the Events tab; p = form data. Returns (id, notes)."""
     owner = p.get('owner')
-    w = {'date': p.get('date') or None, 'turn': int(p['turn']) if str(p.get('turn') or '').strip() else None}
-    pct = int(p.get('pct') or 100)
+    w = {'date': p.get('date') or None, 'turn': _int(p['turn'], 'el turno') if str(p.get('turn') or '').strip() else None}
+    pct = _int(p.get('pct') or 100, 'la probabilidad')
     if kind == 'liberate':
         return create_liberate(s, p.get('gov'))
     if kind == 'decision':
         return create_decision(s, owner, p.get('title'), p.get('text'), p.get('choices') or [], w, pct, p.get('ai_choice', 0), p.get('ai_pct', 100))
     spec = dict(p.get('effect') or {})
-    spec['type'] = {'resource': 'resource', 'culture': 'culture'}.get(kind, kind)
+    spec['type'] = kind
     if kind == 'gov':
         owner = owner or spec.get('country')
         spec.setdefault('country', owner)
@@ -1135,7 +1202,7 @@ def create_template(s, kind, p):
         yes = p.get('yes') or {'war': 'Declare war', 'embargo': 'Declare the embargo'}.get(kind, 'Accept')
         no = p.get('no') or {'war': 'Not now', 'embargo': 'Keep trading'}.get(kind, 'Refuse')
         return create_decision(s, owner, title, p.get('text') or '', [{'title': yes, 'desc': '', 'effects': [spec]}, {'title': no, 'desc': '', 'effects': []}],
-                               w, pct, 0, int(p['ai_pct']) if str(p.get('ai_pct', '')).strip() != '' else 100)
+                               w, pct, 0, _int(p['ai_pct'], 'el % de la IA') if str(p.get('ai_pct', '')).strip() != '' else 100)
     return create_decision(s, owner, title, p.get('text') or '', [{'title': 'OK', 'desc': '', 'effects': [spec]}], w, pct)
 
 
@@ -1155,7 +1222,8 @@ def cede_conquered(dec):
     for ce in dec.iter('object'):
         kids = list(ce)
         for i, a in enumerate(kids):
-            if a.get('type') == 'ActGrantIndependence' and 'objCandidateCountry' in ET.tostring(a, encoding='unicode')                     and not (i and kids[i - 1].get('type') == 'ActTransferRegionOwnership'):
+            if a.get('type') == 'ActGrantIndependence' and 'objCandidateCountry' in ET.tostring(a, encoding='unicode') \
+                    and not (i and kids[i - 1].get('type') == 'ActTransferRegionOwnership'):
                 ce.insert(list(ce).index(a), ET.fromstring(CEDE_CONQUERED))
                 n += 1
     return n
@@ -1195,14 +1263,13 @@ def create_liberate(s, gov):
         new = copy.deepcopy(src)
         cede_conquered(new)
         for p in new.iter('property'):
-            for att in ('value',):
-                v = p.get(att)
-                if v and p.get('name') in ('strTypeLabel', 'strTypeToTrigger'):
-                    p.set(att, v.replace('GENERIC_Democratic', 'GENERIC_' + _w(gov)))
-                elif v and p.get('name') == 'expRession' and "strGovType == 'Democratic'" in v:
-                    p.set(att, v.replace("'Democratic'", "'%s'" % gov))
-                elif v == 'Player is Democratic Gov Type':
-                    p.set(att, 'Player is %s Gov Type' % gov)
+            v = p.get('value')
+            if v and p.get('name') in ('strTypeLabel', 'strTypeToTrigger'):
+                p.set('value', v.replace('GENERIC_Democratic', 'GENERIC_' + _w(gov)))
+            elif v and p.get('name') == 'expRession' and "strGovType == 'Democratic'" in v:
+                p.set('value', v.replace("'Democratic'", "'%s'" % gov))
+            elif v == 'Player is Democratic Gov Type':
+                p.set('value', 'Player is %s Gov Type' % gov)
         st.attach(new, shared, path=path)
         ids.append(st.eid(new))
     notes.append('decisión «%s» añadida: un país %s que conquiste la capital histórica de un país liberable podrá crearlo como aliado %s' % (lab, gov, gov))

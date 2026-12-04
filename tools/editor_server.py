@@ -1598,6 +1598,23 @@ def map_info():
     return names, adj
 
 
+def scenario_issues(sc_, names=None, adj=None, id=None):
+    """Everything «Validar» checks; names/adj: regions of the map ({name: is_sea}, {name: neighbours}); id: only that object's subtree.
+    Shared by the scenario editor and the MCP server (mh_mcp.py)."""
+    import event_lint
+    import models_api
+    issues = (sc_.validate(names, adj) + scenario_layers.surrendered_issues(sc_) + scenario_layers.diplomacy_issues(sc_)
+              + scenario_layers.unknown_nation_issues(sc_) + scenario_layers.duplicate_issues(sc_)
+              + icon_defaults.issues(sc_.dir) + models_api.land_display_issues(sc_.dir) + event_lint.issues(sc_))
+    if id:
+        root = sc_.s.get(id)
+        if sc_.s.doc_of.get(root) not in sc_.paths:
+            raise ValueError('objeto fuera del escenario')
+        ids = {sc_.s.eid(el) for el in root.iter('object')}
+        issues = [issue for issue in issues if issue.get('id') in ids]
+    return issues
+
+
 def scen_get(path, q):
     with SCEN_LOCK:
         if path == '/api/scen/pending_export':
@@ -1765,20 +1782,8 @@ def scen_get(path, q):
         if path == '/api/scen/ai':
             return scenario_layers.ai_summary(scenario(q['name']), q['country'])
         if path == '/api/scen/validate':
-            import event_lint
-            import models_api
             names, adj = map_info()
-            sc_ = scenario(q['name'])
-            issues = (sc_.validate(names, adj) + scenario_layers.surrendered_issues(sc_) + scenario_layers.diplomacy_issues(sc_)
-                    + scenario_layers.unknown_nation_issues(sc_) + scenario_layers.duplicate_issues(sc_)
-                    + icon_defaults.issues(sc_.dir) + models_api.land_display_issues(sc_.dir) + event_lint.issues(sc_))
-            if q.get('id'):
-                root = sc_.s.get(q['id'])
-                if sc_.s.doc_of.get(root) not in sc_.paths:
-                    raise ValueError('objeto fuera del escenario')
-                ids = {sc_.s.eid(el) for el in root.iter('object')}
-                issues = [issue for issue in issues if issue.get('id') in ids]
-            return {'issues': issues}
+            return {'issues': scenario_issues(scenario(q['name']), names, adj, q.get('id'))}
         if path == '/api/files/list':
             return file_identify.list_dir(q.get('rel', ''))
         if path == '/api/files/identify':
@@ -2006,7 +2011,7 @@ def scen_post(path, p):
         if path == '/api/scen/war_event':
             s = scenario(p['name'])
             i, notes = scenario_core.create_war_event(s, p['attacker'], p['target'], p['date'], p.get('pct', 80))
-            return {'id': i, 'notes': notes, 'detail': s.detail(i)}
+            return {'id': i, 'notes': scenario_i18n.L(notes), 'detail': s.detail(i)}
         if path == '/api/scen/historic_toggle':
             s = scenario(p['name'])
             r = scenario_layers.toggle_historic(s, p['country'], p['region'])
@@ -2044,6 +2049,7 @@ def scen_post(path, p):
                 for d in p['defenders']:
                     if d != p['attacker']:
                         notes += scenario_core.create_war_event(s, p['attacker'], d, p['date'], p.get('pct', 80))[1]
+                notes = scenario_i18n.L(notes)
             elif a in ('trade', 'aid'):
                 notes = L_.create_flows(s, p['origin'], p['targets'], a)
             elif a == 'elements':
@@ -2059,12 +2065,13 @@ def scen_post(path, p):
             elif a == 'country_surrender':
                 notes = L_.make_surrendered(s, p['country'], p['capital'], p.get('to'))
             elif a == 'protect':
-                notes = scenario_core.create_protection_event(s, p['protector'], p['protected'], p['aggressor'], p.get('reaction', 'war'), p.get('pct', 30))[1]
+                notes = scenario_i18n.L(scenario_core.create_protection_event(s, p['protector'], p['protected'], p['aggressor'], p.get('reaction', 'war'), p.get('pct', 30))[1])
             elif a == 'embargo':
                 notes = []
                 for t in p['targets']:
                     if t != p['origin']:
                         notes += scenario_core.create_embargo_event(s, p['origin'], t, p.get('turn', 1))[1]
+                notes = scenario_i18n.L(notes)
             else:
                 raise ValueError('acción desconocida: %s' % a)
             return {'notes': notes, 'dirty': _dirty_of(s)}
@@ -2218,11 +2225,11 @@ def scen_post(path, p):
         if path == '/api/scen/fix_event_players':
             import event_lint
             s = scenario(p['name'])
-            return {'notes': event_lint.fix_players(s), 'dirty': _dirty_of(s)}
+            return {'notes': scenario_i18n.L(event_lint.fix_players(s)), 'dirty': _dirty_of(s)}
         if path == '/api/scen/fix_event_region':
             s = scenario(p['name'])
             notes = scenario_events.fix_event_region(s, p['obj'], p['prop'], p['region'], p['action'], p.get('new'))
-            return {'notes': notes, 'dirty': _dirty_of(s)}
+            return {'notes': scenario_i18n.L(notes), 'dirty': _dirty_of(s)}
         if path == '/api/scen/fix_landless':
             s = scenario(p['name'])
             notes = scenario_layers.fix_landless(s, p['country'], p['action'], p.get('member'), p.get('regions'))
@@ -2663,13 +2670,24 @@ def map_backup_dir():
     return ARGS.respaldo if gamepaths.CURRENT[0] == 'mh1' else gamepaths.map_backup()
 
 
+def forget_scenarios(only_check=False):
+    """Drops the loaded scenarios and their object ids (before switching game); always refuses while there are unsaved changes."""
+    global DOCVIEW
+    if scenario_core.STORE.dirty:
+        raise ValueError('hay cambios sin guardar en el editor de escenarios (%s): guárdalos o revértelos antes de cambiar de juego'
+                         % ', '.join(sorted(os.path.basename(p) for p in scenario_core.STORE.dirty)))
+    if only_check:
+        return
+    SCEN.clear()
+    DOCVIEW = None
+    scenario_core.STORE = scenario_core.Store()
+
+
 def select_game(key):
     """Changes the game folder (MH1 or Gold) of both editors."""
-    global PROJECT, DOCVIEW
+    global PROJECT
     with SCEN_LOCK:
-        if scenario_core.STORE.dirty:
-            raise ValueError('hay cambios sin guardar en el editor de escenarios (%s): guárdalos o revértelos antes de cambiar de juego'
-                             % ', '.join(sorted(os.path.basename(p) for p in scenario_core.STORE.dirty)))
+        forget_scenarios(only_check=True)
         if key == gamepaths.CURRENT[0] and PROJECT is not None:
             return {'ok': True, 'game': key}
         # a test server (--escenarios) does not change the game remembered by the user's editor
@@ -2678,9 +2696,7 @@ def select_game(key):
             scenario_core.SCEN_ROOT = os.path.abspath(ARGS.escenarios)
             scenario_core.BACKUP_ROOT = os.path.join(scenario_core.SCEN_ROOT, '_respaldo')
             editor_core.SCEN_DIR = scenario_core.SCEN_ROOT
-        SCEN.clear()
-        DOCVIEW = None
-        scenario_core.STORE = scenario_core.Store()
+        forget_scenarios()
         with TILE_LOCK:
             TILE_CACHE.clear()
         pack = PROJECT.pack if PROJECT is not None else ARGS.pack
@@ -2769,6 +2785,7 @@ def convert_scenario_api(p):
         out = os.path.join(gamepaths.scen_root(dst_game), out)
     rep = convert_scenario.convert(src, dst_game, out, src_game, colors=bool(p.get('colors')), infra=p.get('infra', 'auto'),
                                    units_only=bool(p.get('units_only')), complete_new=p.get('complete_new', True),
+                                   restore_research=p.get('restore_research', True),
                                    remove_partisan_event=p.get('remove_partisan_event', True),
                                    skip_images=bool(p.get('skip_images')), regionpack=p.get('regionpack', 'auto'), log=log,
                                    step=progress.step)

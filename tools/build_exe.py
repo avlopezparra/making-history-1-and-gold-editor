@@ -47,7 +47,7 @@ def main():
     make_icon(ico)
     # modules the server imports inside functions (PyInstaller does not see them by itself)
     hidden = [os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(HERE, '*.py'))
-              if os.path.basename(p) not in ('build_exe.py', 'mheditor_app.py', 'editor_ventana.py', 'exportar_github.py')]
+              if os.path.basename(p) not in ('build_exe.py', 'mheditor_app.py', 'editor_ventana.py', 'exportar_github.py', 'check_mh_mcp.py')]
     args = [os.path.join(HERE, 'mheditor_app.py'), '--name', 'MHEditor', '--onedir', '--windowed', '--noconfirm',
             '--icon', ico, '--distpath', dist, '--workpath', os.path.join(WORK, 'work'), '--specpath', WORK,
             '--paths', HERE, '--add-data', os.path.join(HERE, 'editor') + os.pathsep + 'editor',

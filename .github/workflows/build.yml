@@ -23,6 +23,7 @@ jobs:
           Copy-Item -Recurse skill/making-history-modding MHEditor/LLM_GUIDE
           Copy-Item skill/making-history-modding/SKILL.md MHEditor/Making_History_1_and_Gold_Editing_Skill.md
           Copy-Item tools/data/NIFSKOPE-LICENSE.md MHEditor/NIFSKOPE-LICENSE.md
+          Copy-Item USER_GUIDE.md, GUIA_DE_USO.md MHEditor/
           Compress-Archive -Path MHEditor -DestinationPath "MHEditor.$v.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -32,4 +33,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: MHEditor.*.zip
-          body_path: CHANGELOG_4.1.md
+          body_path: CHANGELOG_4.2.md

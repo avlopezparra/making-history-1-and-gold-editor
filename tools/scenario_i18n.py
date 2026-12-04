@@ -134,10 +134,20 @@ SHAPES = [
      'This game has no «Terrain» map mode (in MH1 it is commented out in UnifiedMapViews.xml): the colour is not used.'),
     ('Color del modo de mapa «Terreno»: está en {} y vale para todo el juego, no solo para este escenario.',
      'Colour of the «Terrain» map mode: it is in {} and applies to the whole game, not only to this scenario.'),
+    ('la región saldría de {} para volver a {}: elige otro país', 'the region would leave {} only to return to {}: choose another country'),
+    ('esa región ya cambia de manos en esta elección: el segundo traspaso fallaría («already controls it») y la ventana no se podría cerrar', 'that region already changes hands in this choice: the second transfer would fail («already controls it») and the window could not be closed'),
+    ('{} no tiene regiones históricas en manos de {}: la independencia no le daría ninguna región. Añádelas en «Regiones históricas»', '{} has no historic regions held by {}: independence would give it no region. Add them in «Historic regions»'),
+    ('{} debe ser un número', '{} must be a number'),
+    ('el turno', 'the turn'), ('la probabilidad', 'the chance'), ('la cantidad', 'the amount'), ('los puntos', 'the points'), ('el cambio', 'the change'), ('el IPU', 'the IPU'), ('la elección de la IA', 'the AI choice'), ('el % de la IA', 'the AI %'), ('la cantidad de unidades', 'the number of units'), ('la agresividad', 'the aggressiveness'),
+    ('evento {} añadido (embargo de {} a {} en el turno {})', 'event {} added ({} embargoes {} on turn {})'),
+    ('evento {} añadido: si {} ataca a {}, {} le declara la guerra ({} % por turno)', 'event {} added: if {} attacks {}, {} declares war on it ({} % per turn)'),
+    ('evento {} añadido: si {} ataca a {}, {} le embarga ({} % por turno)', 'event {} added: if {} attacks {}, {} embargoes it ({} % per turn)'),
+    ('{}: strPlayer en {} acción(es)', '{}: strPlayer set on {} action(s)'),
+    ('elige dos países distintos', 'pick two different countries'),
     ('no existe el país «{}»', 'the country «{}» does not exist'), ('no existe la región «{}»', 'the region «{}» does not exist'),
     ('fecha no válida (MM/DD/AAAA)', 'invalid date (MM/DD/YYYY)'), ('elige la ideología', 'choose the ideology'),
     ('no existe la ideología «{}» en el escenario', 'the ideology «{}» does not exist in the scenario'),
-    ('la decisión necesita al menos una elección', 'the decision needs at least one choice'), ('falta un país en el efecto «{}»', 'a country is missing in the effect «{}»'),
+    ('la decisión necesita al menos una elección', 'the decision needs at least one choice'), ('falta un país en el efecto «{}»', 'a country is missing in the effect «{}»'), ('falta elegir un país en la elección {}', 'choose a country in choice {}'),
     ('efecto desconocido: {}', 'unknown effect: {}'), ('elige un país que exista', 'choose an existing country'),
     ('el país no puede reaccionar a sí mismo', 'a country cannot react to itself'), ('la sensibilidad va de 0 a 100', 'the sensitivity goes from 0 to 100'),
     ('ya existe la cultura {}', 'the culture {} already exists'), ('ya existe el terreno {}', 'the terrain {} already exists'),
@@ -160,7 +170,7 @@ SHAPES = [
     ('quitada la condición «{}»', 'removed the condition «{}»'),
     ('Cambiar por {} (la absorbió)', 'Change to {} (absorbed this region)'),
     ('Cambiar por {} (salió de ella)', 'Change to {} (split off from this region)'),
-    ('Cambiar por {}', 'Change to {}'),
+    ('Cambiar por {}', 'Change to {}'), ('Cambiar por otra región…', 'Change to another region…'),
     ('el escenario no tiene CultureTemplateSet (sharedDataCultureTemplates.xml)', 'the scenario has no CultureTemplateSet (sharedDataCultureTemplates.xml)'),
     ('el escenario no tiene tipos de terreno que copiar', 'the scenario has no terrain types to copy'),
     ('{} y {} ya tienen un acuerdo de acceso militar', '{} and {} already have a military access agreement'),
@@ -197,11 +207,16 @@ SHAPES = [
     ('elige la región y el texto', 'choose the region and the text'), ('elige la región y la ciudad', 'choose the region and the city'),
     ('elige la postura o la agresividad', 'choose the stance or the aggressiveness'), ('ese evento ya no existe', 'that event no longer exists'),
     ('pon una fecha MM/DD/AAAA o un turno', 'enter a date MM/DD/YYYY or a turn'),
+    ('el juego no permite cambiar el nombre visible ni la cultura de una región desde un evento: la elección falla y la ventana no se puede cerrar',
+     "the game does not allow changing a region's display name or culture from an event: the choice fails and the window cannot be closed"),
+    ('alguna reacción ya no existe: recarga la pestaña', 'a reaction no longer exists: reload the tab'),
     ('decisión «{}» añadida: un país {} que conquiste la capital histórica de un país liberable podrá crearlo como aliado {}',
      'decision «{}» added: a {} country that conquers the historic capital of a liberable country can create it as an ally {}'),
 ]
 # fixed chunks inside composite sentences (war plans, diplomatic pressure, event lists)
 PHRASES = [
+    ('Cambiar por otra región…', 'Change to another region…'), ('Quitar esa condición o acción', 'Remove that condition or action'),
+    ('Quitar esa condición', 'Remove that condition'),        # before ' o ': it would cut «condición o acción» first
     (' ataca las regiones de ', ' attacks the regions of '), (' ataca a ', ' attacks '), (' (regiones de ', ' (regions of '),
     (' cuando ', ' when '), (' esté en guerra con ', ' is at war with '), (', desde el ', ', from '), (' hasta el ', ' until '),
     (', después de la operación ', ', after the operation '), (' (mientras tanto no busca otras guerras)', ' (meanwhile it seeks no other wars)'),
@@ -210,8 +225,6 @@ PHRASES = [
     (' (desde el ', ' (from '), (' (turno ', ' (turn '), (' pone embargo a ', ' embargoes '), (' declara la guerra a ', ' declares war on '),
     (' está en guerra con ', ' is at war with '), (' (desactivada)', ' (disabled)'), ('el país que recibe el evento', 'the country receiving the event'),
     ('un país liberable', 'a liberable country'),     ('el país liberable', 'the liberable country'), (' o ', ' or '), (' y ', ' and '),
-    ('Cambiar por otra región…', 'Change to another region…'), ('Quitar esa condición o acción', 'Remove that condition or action'),
-    ('Quitar esa condición', 'Remove that condition'),
 ]
 
 

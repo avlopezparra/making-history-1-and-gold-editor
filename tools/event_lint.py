@@ -39,6 +39,11 @@ COUNTRY_PROPS = ('strPlayer', 'strCountry','strFromCountry', 'strToCountry', 'st
 # fixed sentences (translation keys in i18n_en.json)
 M_DUP = 'la etiqueta del evento está repetida'
 M_VAR = 'usa una variable que ningún accesorio rellena:'
+M_DECVAR = ('una elección usa una variable que solo se rellena en las condiciones del evento: la decisión no la ve, la acción '
+            'falla («Failed to get GO with id -1»), la elección no se ejecuta y el turno no termina. Búscala también en la decisión:')
+M_UNPACT = ('cancela un pacto de defensa sin comprobar que existe (AccessorIsAllied): sin pacto la acción falla, la elección '
+            'no se ejecuta y el turno no termina')
+M_BRACES = 'tiene llaves dobles «{{» en una variable: el juego rechaza el archivo entero y el escenario no carga'
 M_COUNTRY = 'nombra un país que no existe:'
 M_REGION = 'nombra una región que no existe:'
 M_TO = 'va dirigido a un país que no existe:'
@@ -55,10 +60,16 @@ M_NOTRIG ='el evento no tiene activador (objTriggerEval)'
 M_WAITS = 'el evento espera una decisión que no existe:'
 M_REPEAT = ('el activador TriggerEvalRandomChance se evalúa cada turno: estos efectos se repetirán mientras se cumplan las condiciones '
             '(p. ej. la guerra se vuelve a declarar después de la paz). Usa una decisión (TriggerEvalUntilAnsweredPlayerDecision):')
-M_ALL = 'PlayerGenAll en una decisión: todos los países reciben la ventana (solo sirve para noticias sin efectos)'
+M_ALL = ('PlayerGenAll en un evento que espera una decisión: el evento corre para cada país y cada uno espera su propia '
+         'respuesta, así que todos reciben la ventana (solo sirve para noticias sin efectos)')
+M_GENMISMATCH = ('el evento y el disparador de su decisión van a países distintos (objPlayerGen): el país del evento nunca recibe '
+                 'la decisión que espera, el evento se repite cada turno y las ventanas se acumulan. Pon el mismo objPlayerGen en los dos:')
 M_ORDER = 'traspasa regiones antes de firmar la paz: con una batalla en la región el turno puede bloquearse. Haz primero la paz'
 M_PEACE = 'firma la paz sin comprobar que la guerra sigue (AccessorIsAtWar): una paz sin guerra rompe el juego'
-M_OWNER = 'traspasa regiones sin comprobar quién las posee o controla (puede darle una región a su propio dueño)'
+M_PEACEBACK = ('traspasa regiones al país que acaba de firmar la paz (ActFormSeparatePeaceConcessions): la paz ya le devuelve las '
+               'regiones, así que esta transferencia falla, la elección no se ejecuta y la ventana no se puede cerrar. Quita la transferencia:')
+M_OWNER = ('traspasa una región sin comprobar quién la posee o controla (nOwnerID/nControllerID): si ya es del país que la recibe, '
+           'la transferencia falla, la elección no se ejecuta y la ventana no se puede cerrar. Comprueba cada región:')
 M_WAR = 'declara la guerra sin comprobar que no estén ya en guerra'
 M_EXISTS = 'usa un país sin comprobar que existe (exists):'
 M_TYPE = 'usa un tipo de objeto que no existe en el juego:'
@@ -83,6 +94,9 @@ M_AIPCT = ('la IA casi nunca elige la opción por defecto: nDefaultChoicePercent
 M_NOPLAYER_ACT = ('la acción no dice qué jugador la ejecuta (strPlayer): el juego no la puede ejecutar («Can\'t find player»), '
                   'la decisión queda sin responder y el turno se bloquea. Pon strPlayer = el país que actúa:')
 M_FIXPLAYER = 'Poner strPlayer en todas las acciones'
+M_EMBARGO_NOPLAYER = ('embargo sin strPlayer (quién embarga): «Couldn\'t find ID of player country», la decisión falla y el turno '
+                      'puede trabarse. Pon strPlayer = el país que embarga:')
+M_BADNUM = 'tiene un valor que no es un número entero:'
 M_WARNOALLY = 'la guerra inicial nombra una alianza que no existe:'
 M_WARLONE = ('el juego borra esta guerra al cargar: un país de la guerra está en una alianza y la guerra no la nombra. '
              'Pon esa alianza en su bando (atacante o defensor):')
@@ -119,6 +133,35 @@ def _texts(el):
     return ' '.join((p.get('value') or '') for p in el.iter('property'))
 
 
+def _gen(x):
+    """(PlayerGen type, its country names) of an event or trigger, None without objPlayerGen."""
+    g = next((o for o in objs(x) if o.get('name') == 'objPlayerGen'), None)
+    return None if g is None else (g.get('type'), sorted(p.get('value') or '' for p in g.findall('property') if p.get('name') == 'strName'))
+
+
+def _gen_txt(g):
+    return ' '.join([g[0]] + g[1])
+
+
+def _country(o, names):
+    """Country of an action's property, normalised so «scratch.objCountryUnitedStates.nCountryID» == «United States»."""
+    for n in names:
+        p = next((p for p in o.findall('property') if p.get('name') == n), None)
+        if p is not None:
+            v = p.get('inheritFrom') or p.get('value') or ''
+            m = re.search(r'scratch\.objCountry(\w+)', v)
+            return re.sub(r'\W', '', m.group(1) if m else v).lower() or None
+    return None
+
+
+def _region(o, names):
+    """Region an action transfers: the AccessorGetRegion name behind its variable (else the variable or value itself)."""
+    p = next((p for p in o.findall('property') if p.get('name') == 'nRegionID'), None)
+    v = '' if p is None else (p.get('inheritFrom') or p.get('value') or '')
+    m = re.search(r'(scratch\.[\w.]+?)\.nRegionID', v)
+    return names.get(m.group(1), m.group(1)) if m else v
+
+
 def _war_reaction(els):
     """True when the rules need one AccessorIsAtWar output true (a war to react to) and one false (not already at war)."""
     outs = {P(o, 'pathOutput') for x in els for o in x.iter('object') if o.get('type') == 'AccessorIsAtWar'} - {None, ''}
@@ -142,9 +185,29 @@ def lint(s, prefix=''):
     triggered = {P(e, 'strTypeToTrigger') for e in evs if e.get('type') == 'PlayerDecisionTrigPlayEvent'} | defaults
     scripted = {P(e, 'strTypeLabel') for e in evs if e.get('type') == 'ScriptedEventDef'} | defaults
     triggers_of = {}
+    waiters = {}
     for e in evs:
         if e.get('type') == 'PlayerDecisionTrigPlayEvent':
             triggers_of.setdefault(P(e, 'strTypeToTrigger'), []).append(e)
+        te = next((o for o in objs(e) if o.get('name') == 'objTriggerEval'), None) if e.get('type') == 'ScriptedEventDef' else None
+        if te is not None and P(te, 'strDecisionType'):
+            waiters.setdefault(P(te, 'strDecisionType'), []).append(e)
+
+    def upstream(lab):
+        """Events up a decision's chain: scripted events waiting for it, events its triggers listen to, recursively
+        (the label suffix alone misses «TPOA_MunichBetrayalDecision» and chains of answered decisions)."""
+        seen, todo, out = {lab}, [lab], []
+        while todo:
+            l = todo.pop()
+            heard = [m.group(1) for tr in triggers_of.get(l, []) for m in [re.search(r"strTypeLabel == '([^']+)'", _texts(tr))] if m]
+            for x in waiters.get(l, []) + [x for h in heard for x in by_label.get(h, [])]:
+                xl = P(x, 'strTypeLabel')
+                if x not in out:
+                    out.append(x)
+                if xl not in seen:
+                    seen.add(xl)
+                    todo.append(xl)
+        return out
 
     for e in evs:
         lab = P(e, 'strTypeLabel') or ''
@@ -157,6 +220,7 @@ def lint(s, prefix=''):
             add('error', M_DUP)
         # a decision's conditions usually live in its scripted event (label without «_Decision»): check the chain as a whole
         pair = [x for x in by_label.get(lab[:-len('_Decision')], []) if x.get('type') == 'ScriptedEventDef'] if lab.endswith('_Decision') else []
+        pair += [x for x in upstream(lab) if x is not e and x not in pair]
         chain_txt = txt + ' '.join(_texts(x) for x in pair)
         chain_war = any(o.get('type') == 'AccessorIsAtWar' for x in [e] + pair for o in x.iter('object'))
         # variables flow along the chain: scripted event -> trigger -> decision
@@ -165,6 +229,8 @@ def lint(s, prefix=''):
             m = re.search(r"strTypeLabel == '([^']+)'", txt)
             chain += [x for x in by_label.get(m.group(1), [])] if m else []
         known = set().union(*[_defined(x) for x in chain])
+        if '{{' in txt or '}}' in txt:
+            add('error', M_BRACES)
         for v in sorted(_vars(e) - known):
             if not v.endswith(BUILTIN_VARS) and ':PlayEvent' not in v:
                 add('error', '%s %s' % (M_VAR, v))
@@ -194,6 +260,13 @@ def lint(s, prefix=''):
             if m and m.group(1) not in heard:
                 add('error', '%s %s' % (M_LISTEN, m.group(1)))
         if t == 'PlayerDecisionDef':
+            # a choice runs in the decision's own scratch space: it sees what the decision and its trigger look up, not
+            # the scripted event's conditions (evtest 12-04: NULL producer, «Failed to get GO with id -1», turn 2 never ended)
+            own = _defined(e).union(*[_defined(x) for x in triggers_of.get(lab, [])])
+            used = set().union(*[_vars(c) for c in objs(e) if c.get('name') == 'objChoiceDefs'] or [set()])
+            for v in sorted(used - own):
+                if v in known and not v.endswith(BUILTIN_VARS) and ':PlayEvent' not in v:
+                    add('error', '%s %s' % (M_DECVAR, v))
             if lab not in triggered:
                 add('error', M_ORPHAN)
             if not P(e, 'strDefaultChoice'):
@@ -220,9 +293,32 @@ def lint(s, prefix=''):
                 # every peace, so it stays an error.
                 guarded = acts & REPEAT_BAD == {'ActProposeDeclareWar'} and _war_reaction([e] + pair)
                 add('warning' if guarded else 'error', '%s %s' % (M_REPEAT, ', '.join(sorted(acts & REPEAT_BAD))))
-            gen = next((o for o in objs(e) if o.get('name') == 'objPlayerGen'), None)
-            if gen is not None and gen.get('type') == 'PlayerGenAll' and tt == 'TriggerEvalUntilAnsweredPlayerDecision':
+            gen = _gen(e)
+            if gen and gen[0] == 'PlayerGenAll' and tt == 'TriggerEvalUntilAnsweredPlayerDecision':
                 add('warning', M_ALL)
+            # a repeated label (M_DUP; Making Future's stray DisplayLibraries\sharedData*.xml) would cross-pair its copies
+            if gen and tt == 'TriggerEvalUntilAnsweredPlayerDecision' and len([x for x in by_label.get(lab, []) if x.get('type') == t]) == 1:
+                # the event waits per player: a trigger opening the decision for other players leaves it unanswered (MOD_News_*: 9,356 copies by turn 150)
+                for g in sorted({_gen_txt(_gen(x)) for x in triggers_of.get(P(te, 'strDecisionType'), []) if _gen(x) and _gen(x) != gen}):
+                    add('error', '%s %s ≠ %s' % (M_GENMISMATCH, _gen_txt(gen), g))
+        # region variable -> region name, so a guard on «objRegionCondX» covers a transfer of «objRegionX» of the same region
+        rnames = {VAR.search(P(o, 'pathOutput') or '').group(0).split('}')[1]: P(o, 'strName') for x in [e] + pair for o in x.iter('object')
+                  if o.get('type') == 'AccessorGetRegion' and VAR.search(P(o, 'pathOutput') or '')}
+        # the decision's trigger gates it too; a region fetched by id from another variable stands for that one (GENERIC liberate:
+        # «Original Owner is Not Player»), and one picked by a selection filtered on its owner/controller (the editor's random
+        # region: AccessorSelectObjects expWhere input.nControllerID, then AccessorSelectRandomObject of that list) is guarded
+        own = r'\.(?:nOwnerID|nControllerID|strOwner|strController)\b'
+        alias, sel = dict(rnames), set()
+        for o in (o for x in [e] + pair + triggers_of.get(lab, []) for o in x.iter('object')):
+            m = VAR.search(P(o, 'pathOutput') or '')
+            v = m.group(0).split('}')[1] if m else None
+            if v and o.get('type') == 'AccessorGetRegion' and not P(o, 'strName') and _region(o, {}):
+                alias[v] = _region(o, rnames)
+            src = VAR.search(next((p.get('value') or p.get('inheritFrom') or '' for p in o.findall('property') if p.get('name') == 'pathInput'), ''))
+            if v and (o.get('type') == 'AccessorSelectObjects' and re.search(r'input' + own, P(o, 'expWhere') or '')
+                      or o.get('type') == 'AccessorSelectRandomObject' and src and src.group(0).split('}')[1] in sel):
+                sel.add(v)
+        guarded = sel | {alias.get(v, v) for v in re.findall(r'(scratch\.[\w.]+?)' + own, chain_txt + ' '.join(_texts(x) for x in triggers_of.get(lab, [])))}
         for ce in [o for o in e.iter('object') if o.get('type') == 'CustomEffectDefActions']:
             seq = [o.get('type') for o in objs(ce)]
             pi = [i for i, x in enumerate(seq) if x in PEACE]
@@ -231,8 +327,22 @@ def lint(s, prefix=''):
                 add('error', M_ORDER)
             if pi and not chain_war:
                 add('error', M_PEACE)
-            if ti and 'nOwnerID' not in chain_txt and 'nControllerID' not in chain_txt:
-                add('warning', M_OWNER)
+            unguarded = sorted({r for r in (_region(o, rnames) for o in objs(ce) if o.get('type') in TRANSFER) if r not in guarded})
+            # a region from a play event (conquered/restored region, the game's GENERIC_*Liberate*) is guarded by the event itself
+            for lv, rs in (('error', [r for r in unguarded if r in rnames.values()]), ('warning', [r for r in unguarded if r not in rnames.values()])):
+                if rs:
+                    add(lv, '%s %s' % (M_OWNER, ', '.join(rs)))
+            # a separate peace hands the source country its regions back: transferring them again to it fails («already controls it»)
+            back, src = set(), set()
+            for o in objs(ce):
+                if o.get('type') == 'ActFormSeparatePeaceConcessions':
+                    src.add(_country(o, ('nSourceCountryID', 'strPlayer')))
+                elif o.get('type') in TRANSFER and _country(o, ('nNewCountryID', 'strNewCountry', 'strCountry')) in src - {None}:
+                    back.add(_region(o, rnames))
+            if back:
+                add('error', '%s %s' % (M_PEACEBACK, ', '.join(sorted(back))))
+            if 'ActCancelDefensePact' in seq and not any(o.get('type') in ('AccessorIsAllied', 'AccessorIsInAlliance') for x in [e] + pair for o in x.iter('object')):
+                add('error', M_UNPACT)
             if 'ActProposeDeclareWar' in seq and not chain_war:
                 add('warning', M_WAR)
         if t != 'PlayerDecisionTrigPlayEvent':
@@ -304,8 +414,7 @@ def lint_types(s, prefix=''):
             elif noplayer and _is_a(defs, t, 'ActProposeTreatyDef'):
                 out.append(('error', lab, '%s %s' % (M_NOPLAYER, t), e, fix))   # «unable to find player for treaty», turn 40 lock
             elif noplayer and t == 'ActSetTradeRelations':
-                out.append(('error', lab, 'embargo sin strPlayer (quién embarga): «Couldn\'t find ID of player country», la decisión '
-                            'falla y el turno puede trabarse. Pon strPlayer = el país que embarga: %s' % t, e, fix))
+                out.append(('error', lab, '%s %s' % (M_EMBARGO_NOPLAYER, t), e, fix))
             elif noplayer:
                 out.append(('error', lab, '%s %s' % (M_NOPLAYER_ACT, t), e, fix))
             for c in o:
@@ -445,10 +554,14 @@ def lint_ai(s, prefix=''):
             continue
         if e.get('type') == 'PlayerDecisionDef' and P(e, 'strDefaultChoice'):
             pct = P(e, 'nDefaultChoicePercent')
-            if not pct or int(pct) < 50:
+            if pct and not re.fullmatch(r'\s*-?\d+\s*', pct):      # «70%», «70.0» in hand-edited scenarios: don't crash Validate
+                out.append(('warning', lab, '%s nDefaultChoicePercent = %s' % (M_BADNUM, pct), e))
+            elif not pct or int(pct) < 50:
                 out.append(('warning', lab, '%s %s' % (M_AIPCT, pct or '0'), e))
         for o in e.iter('object'):
-            if o.get('type') == 'TriggerEvalRandomChance' and (P(o, 'nPercentChance') or '0') == '0':
+            if o.get('type') == 'TriggerEvalRandomChance' and P(o, 'nPercentChance') and not re.fullmatch(r'\s*-?\d+\s*', P(o, 'nPercentChance')):
+                out.append(('warning', lab, '%s nPercentChance = %s' % (M_BADNUM, P(o, 'nPercentChance')), e))
+            elif o.get('type') == 'TriggerEvalRandomChance' and (P(o, 'nPercentChance') or '0') == '0':
                 out.append(('warning', lab, M_ZERO, e))
             if o.get('type') == 'ActProposeDeclareWar':
                 hit = ['%s (%s)' % (c, ally[c]) for c in (P(o, 'strFromCountry'), P(o, 'strToCountry')) if c in ally]
@@ -460,7 +573,7 @@ def lint_ai(s, prefix=''):
 def issues(s, prefix=''):
     """All checks in the editor's validation format."""
     st = s.s
-    return [dict({'level': x[0], 'msg': '%s: %s' % (x[1], x[2]), 'id': st.eid(x[3])}, **({'fix': x[4]} if len(x) > 4 and x[4] else {}))
+    return [dict({'level': x[0], 'msg': '%s: %s' % (x[1], x[2]), 'id': st.eid(x[3]), 'cat': 'event'}, **({'fix': x[4]} if len(x) > 4 and x[4] else {}))
             for x in lint(s, prefix) + lint_types(s, prefix) + lint_players(s) + lint_wars(s) + lint_ai(s, prefix)]
 
 

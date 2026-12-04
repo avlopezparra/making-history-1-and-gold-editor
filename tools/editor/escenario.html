@@ -76,6 +76,8 @@
   .files ul { padding:0; margin:0; }
   .issue { padding:3px 0; border-bottom:1px solid var(--line); cursor:pointer; font-size:13px; }
   .issue.error b { color:var(--err); } .issue.aviso b { color:var(--warn); }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  #list.evlist td:nth-last-child(2) { white-space:normal; }
   img.prev { max-width:100%; image-rendering:pixelated; border:1px solid var(--line); }
   #layerbar { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; padding:6px 10px; border-bottom:1px solid var(--line); background:var(--panel); font-size:13px; }
   #layerbar select { padding:2px 6px; border:1px solid var(--line); border-radius:5px; background:var(--bg); max-width:220px; }
@@ -235,6 +237,7 @@
   <details><summary>Qué hace el conversor, paso a paso</summary><ol class="muted" style="margin:4px 0;padding-left:20px">
     <li>Copia el escenario a la carpeta nueva (sin las imágenes de ui/ si lo eliges) y le pone el nombre de esa carpeta en scenario.xml y scenarioInfo.xml. Los datos compartidos registrados fuera de la carpeta que el destino no tiene se copian dentro.</li>
     <li>Fusiona los datos compartidos (sharedData*.xml) y las tablas de sprites (MKD*.xml) del escenario con las del destino. Lo que el escenario quitó sigue quitado.</li>
+    <li>Proyectos de investigación que el escenario borró del árbol de su juego: vuelven desde el del destino (lo que hizo el port oficial de Deadlock a Gold), salvo que elijas mantenerlos borrados.</li>
     <li>Investigación de cada país: marca los proyectos nuevos que exigen los ya completados y quita los que el destino no tiene. No añade la investigación nueva del destino que depende de proyectos que el escenario quitó.</li>
     <li>Unidades cuya plantilla no existe en el destino: las cambia por la más parecida (de Gold a MH1).</li>
     <li>Partisanos: quita el evento de MH1 al pasar a Gold, que los trae de serie.</li>
@@ -249,6 +252,7 @@
   <label>Qué fusionar</label><select id="convUnits"><option value="">todos los datos compartidos y sprites (recomendado)</option><option value="1">solo unidades y sprites (como la guía)</option></select>
   <label>Colores</label><label><input type="checkbox" id="convColors"> cambiar los colores a la paleta del destino (el de la nación en sus escenarios oficiales)</label>
   <label>Infraestructura (TransportationLevel)</label><select id="convInfra"><option value="auto">automático: ÷10 si hay mucha población y no están ya rebajados</option><option value="si">rebajar nCost y nMaintenanceCost ÷10</option><option value="no">no tocar</option></select>
+  <label>Proyectos que el escenario borró</label><select id="convRestore"><option value="1">devolverlos desde el árbol del destino (como el Deadlock oficial de Gold)</option><option value="">mantenerlos borrados</option></select>
   <label>Investigación nueva</label><select id="convNew"><option value="1">completar las nuevas cuyos requisitos ya tiene el país</option><option value="">solo las que exigen los proyectos ya completados</option></select>
   <label>Evento de partisanos de MH1</label><select id="convPart"><option value="1">quitarlo al pasar a Gold (Gold los trae de serie)</option><option value="">mantenerlo</option></select>
   <label>Imágenes (ui/: banderas, retratos…)</label><select id="convImg"><option value="1">no copiarlas (pesan; el juego usa las suyas)</option><option value="">copiarlas</option></select>
@@ -339,7 +343,7 @@
   <div class="muted" id="syncPopNote" style="display:none">La población depende del escenario y de su época: por defecto se divide la que tiene ahora cada región entre ella y las que salen de ella. «Proporciones de MH2» la reparte con los pesos de MH2 pero conserva el total del escenario; «cifra de MH2» pone los habitantes de MH2 (año actual) sin escalar.</div>
   <div id="syncPlan" style="margin-top:8px"></div>
   <div class="row" style="margin-top:8px"><button class="btn primary" id="syncGo" disabled>Aplicar</button></div></div></dialog>
-<dialog id="valDlg"><header><b>Validación</b><span class="muted" id="valsum"></span><button class="btn small" style="margin-left:auto" onclick="gameLogOpen()" title="Si el juego no carga el escenario: registra lo que dice el juego y explica el fallo">🩺 El juego no lo carga…</button><button class="btn small" onclick="valDlg.close()">Cerrar</button></header>
+<dialog id="valDlg"><header><b>Validación</b><span class="muted" id="valsum"></span><select id="valFilter" aria-label="Filtrar" hidden><option value="all">Todos</option><option value="error">Solo errores</option><option value="events">Eventos</option></select><button class="btn small" style="margin-left:auto" onclick="gameLogOpen()" title="Si el juego no carga el escenario: registra lo que dice el juego y explica el fallo">🩺 El juego no lo carga…</button><button class="btn small" onclick="valDlg.close()">Cerrar</button></header>
   <div class="body" id="vallist"></div></dialog>
 
 <script>
@@ -451,6 +455,9 @@ function renderList() {
   $('#list tbody').innerHTML = rows.map(r => `<tr data-id="${esc(r.id)}" class="${on(r) ? 'on' : ''}">` + r.cols.map((c, i) =>
     `<td title="${esc(c)}">${i === 0 && r.color ? `<span class="sw" style="margin-left:0;background:${r.color}"></span>` : ''}${esc(c)}</td>`).join('') + '</tr>').join('');
   $('#count').textContent = `${rows.length} de ${S.rows.length}`;
+  $('#list').classList.toggle('evlist', S.tab === 'events');
+  if (S.tab === 'events' && S.mode === 'tab' && !S.rows.length)
+    $('#list tbody').innerHTML = `<tr><td colspan="${S.cols.length || 1}" style="white-space:normal"><div class="note">Este escenario no tiene eventos propios; los genéricos vienen de ScenarioDefaults. ＋ Nuevo evento para crear uno.</div></td></tr>`;
   if (S.tab === 'startunits' && S.mode !== 'layer' && S.suChecked)      // «Unidades al empezar»: the first column is a checkbox
     document.querySelectorAll('#list tbody tr').forEach(tr => { tr.firstElementChild.innerHTML = `<input type="checkbox" ${S.suChecked.has(tr.dataset.id) ? 'checked' : ''} style="pointer-events:none">`; });
   syncNewBtn();
@@ -485,7 +492,9 @@ $('#filter').addEventListener('input', renderList);
 
 // ------------------------------------------------------------------ editar objeto
 async function openObj(id) {
-  const d = await api('/api/scen/obj?id=' + id); S.obj = d; renderObj(d);
+  const d = await api('/api/scen/obj?id=' + id);
+  if (d.error) { if ($('#right')) $('#right').innerHTML = `<div class="note err">${esc(d.error)}</div>`; return note(d.error, true); }
+  S.obj = d; renderObj(d);
   remember({ obj: d.label, objType: d.type });
   document.querySelectorAll('#list tr').forEach(tr => tr.classList.toggle('on', +tr.dataset.id === id));
 }
@@ -1975,11 +1984,11 @@ async function eventSection(d) {
         <option value="chance">Probabilidad por turno</option><option value="notwar">Dos países no están en guerra</option>
         <option value="ally">El país del evento está en la alianza de…</option><option value="allywar">Un país está en guerra con la alianza de otro</option></select>
       <div class="evCond grid" id="evCondF" style="grid-column:1/-1;margin:0"></div></div>
-      <button class="btn small primary" id="evAddGo">Añadir</button></div>`;
+      <button class="btn small primary" id="evAddGo">Añadir</button><div id="evAddErr" class="err-t" role="alert"></div></div>`;
   h += `<div class="row"><button class="btn primary" id="evSave">Aplicar textos</button><button class="btn danger" id="evDel">Quitar el evento con su cadena</button></div></div>`;
   $('#right').querySelector('h2').nextElementSibling.insertAdjacentHTML('afterend', h);
   $('#right').querySelectorAll('[data-evl]').forEach(a => a.onclick = ev => { ev.preventDefault(); openObj(+a.dataset.evl); });
-  const reload = async (x) => { if (x.error) return alert(x.error); setDirty(x.dirty || (x.detail || {}).dirty); const nd = await api('/api/scen/obj?id=' + d.id); S.obj = nd; renderObj(nd, { text: (x.notes || []).join('; ') + '. Falta «Guardar».' }); };
+  const reload = async (x) => { if (x.error) { $('#evAddErr').textContent = x.error; return; } setDirty(x.dirty || (x.detail || {}).dirty); const nd = await api('/api/scen/obj?id=' + d.id); S.obj = nd; renderObj(nd, { text: (x.notes || []).join('; ') + '. Falta «Guardar».' }); };
   if ($('#evWhenGo')) $('#evWhenGo').onclick = async () => { const v = $('#evWhen').value.trim(); reload(await api('/api/scen/event_when', { name: S.scen, id: d.id, ...(/^\d+$/.test(v) ? { turn: +v } : { date: v }) })); };
   if (!CI || CI.scen !== S.scen) { CI = await api('/api/scen/create_info', { name: S.scen }); CI.scen = S.scen; }
   const condF = () => {
@@ -2029,17 +2038,17 @@ const EFF_TYPES = [['war', 'Declarar la guerra'], ['embargo', 'Embargo comercial
   ['capital', 'Cambiar la capital'], ['pact', 'Proponer un pacto de defensa'], ['unpact', 'Cancelar un pacto de defensa'], ['access', 'Dar acceso militar'],
   ['posture', 'Postura internacional y agresividad'], ['none', 'Nada']];
 function effFields(p, type) {
-  const own = '(el país del evento)', I = CI;
+  const own = '(el país del evento)', pick = '(elige)', I = CI;
   const F = {
-    war: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>Contra</label>${csel(p + 'to')}`,
-    embargo: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to')}`, lift: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to')}`,
+    war: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>Contra</label>${csel(p + 'to', '', pick)}`,
+    embargo: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to', '', pick)}`, lift: () => `<label>Quién</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to', '', pick)}`,
     gov: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Ideología</label><select id="${p}gov">${optList(I.govs)}</select>`,
     resource: () => `<label>Recibe</label>${csel(p + 'country', '', own)}<label>Recurso</label><input id="${p}resource" list="${p}resDl"><datalist id="${p}resDl">${optList(I.resources)}</datalist>
       <label>Cantidad</label><input id="${p}amount" type="number" value="100"><label>Lo da (se le resta)</label>${csel(p + 'from', '', '(nadie)')}`,
-    independence: () => `<label>Lo concede</label>${csel(p + 'from', '', own)}<label>País que aparece</label>${csel(p + 'to')}`,
-    annex: () => `<label>Se rinde</label>${csel(p + 'loser')}<label>Lo anexiona</label>${csel(p + 'winner', '', own)}`,
+    independence: () => `<label>Lo concede</label>${csel(p + 'from', '', own)}<label>País que aparece</label>${csel(p + 'to', '', pick)}`,
+    annex: () => `<label>Se rinde</label>${csel(p + 'loser', '', pick)}<label>Lo anexiona</label>${csel(p + 'winner', '', own)}`,
     units: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Unidad</label><select id="${p}template">${optList(I.units)}</select>
-      <label>Cantidad</label><input id="${p}n" type="number" value="1" min="1"><label>Región</label><input id="${p}region" list="${p}regDl"><datalist id="${p}regDl">${optList(I.land)}</datalist>
+      <label>Cantidad</label><input id="${p}n" type="number" value="1" min="1"><label>Región</label><input id="${p}region" list="${p}regDl"><datalist id="${p}regDl">${optList([...I.land, ...(I.sea || [])])}</datalist>
       <label>Nombre del grupo</label><input id="${p}name" value="New Army">`,
     flag: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Bandera (nombre del .tga, sin extensión)</label><input id="${p}flag">`,
     transfer: () => `<label>Región</label><input id="${p}region" list="${p}regDl" placeholder="vacío = una al azar del país de origen"><datalist id="${p}regDl">${optList(I.land)}</datalist>
@@ -2047,36 +2056,35 @@ function effFields(p, type) {
     output: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Cambio (+/−)</label><input id="${p}amount" type="number" value="1">
       <div class="hint muted">Afecta a un recurso al azar que el país controla.</div>`,
     ipu: () => `<label>Región</label><input id="${p}region" list="${p}regDl"><datalist id="${p}regDl">${optList(I.land)}</datalist>
-      <label>Ciudad</label><input id="${p}city"><label>IPU (+ bono / − castigo)</label><input id="${p}amount" type="number" value="10">`,
+      <label>Ciudad</label><input id="${p}city" list="${p}cityDl">${cityDl(p)}<label>IPU (+ bono / − castigo)</label><input id="${p}amount" type="number" value="10">`,
     control: () => F.transfer().replace('Pasa a', 'Ocupada por'),
-    research: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Proyecto</label><input id="${p}project">
+    research: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Proyecto</label><input id="${p}project" list="${p}resDl"><datalist id="${p}resDl">${optList(I.research || [])}</datalist>
       <label>Puntos (+/−)</label><input id="${p}amount" type="number" value="100">`,
     capital: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Región</label><input id="${p}region" list="${p}regDl"><datalist id="${p}regDl">${optList(I.land)}</datalist>
-      <label>Ciudad</label><input id="${p}city">`,
-    pact: () => `<label>Propone</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to')}`,
-    unpact: () => `<label>Con</label>${csel(p + 'to')}<div class="hint muted">Lo cancela el país del evento.</div>`,
-    access: () => `<label>Recibe acceso</label>${csel(p + 'from', '', own)}<label>De</label>${csel(p + 'to')}`,
+      <label>Ciudad</label><input id="${p}city" list="${p}cityDl">${cityDl(p)}`,
+    pact: () => `<label>Propone</label>${csel(p + 'from', '', own)}<label>A</label>${csel(p + 'to', '', pick)}`,
+    unpact: () => `<label>Con</label>${csel(p + 'to', '', pick)}<div class="hint muted">Lo cancela el país del evento.</div>`,
+    access: () => `<label>Recibe acceso</label>${csel(p + 'from', '', own)}<label>De</label>${csel(p + 'to', '', pick)}`,
     posture: () => `<label>País</label>${csel(p + 'country', '', own)}<label>Postura</label><select id="${p}position"><option value="">(sin cambio)</option>
       <option value="EXPANSIONIST">Expansionista</option><option value="STATUSQUO">Statu quo</option><option value="NEUTRAL">Neutral</option></select>
       <label>Agresividad de la IA</label><input id="${p}aggression" type="number" min="0" placeholder="vacío = sin cambio">`,
-    dip: () => `<label>Con</label>${csel(p + 'b')}<label>Cambio (−1000 a 1000)</label><input id="${p}amount" type="number" value="100">`,
-    culture: () => `<label>Regiones</label><input id="${p}regions" list="${p}regDl" placeholder="Región1, Región2"><datalist id="${p}regDl">${optList(I.land)}</datalist>
-      <label>Cultura</label><select id="${p}culture">${optList(I.cultures || [])}</select><div class="hint muted">El juego no tiene una acción para esto: se usa ActAlterProperty sobre strCulture. Pruébalo en el juego.</div>`,
+    dip: () => `<label>Con</label>${csel(p + 'b', '', pick)}<label>Cambio (−1000 a 1000)</label><input id="${p}amount" type="number" value="100">`,
     none: () => '',
   };
-  return (F[type] || F.none)();
+  // label for= its control (screen readers, click to focus): every field here is «<label>…</label><select|input id=…>»
+  return (F[type] || F.none)().replace(/<label>([^<]*)<\/label>(\s*)<(select|input) id="([^"]+)"/g, '<label for="$4">$1</label>$2<$3 id="$4"');
 }
+const cityDl = p => `<datalist id="${p}cityDl">${(CI.cities || []).map(c => `<option value="${esc(c.name)}">${esc(c.region || '')}</option>`).join('')}</datalist>`;
 function effRead(p, type) {
   const v = k => { const el = document.getElementById(p + k); return el ? el.value.trim() : undefined; };
   const o = { type };
   for (const k of ['to', 'country', 'gov', 'resource', 'amount', 'from', 'loser', 'winner', 'template', 'n', 'region', 'name', 'b', 'culture', 'flag', 'city', 'project', 'position', 'aggression']) { const x = v(k); if (x !== undefined && x !== '') o[k] = x; }
-  if (type === 'culture') o.regions = (v('regions') || '').split(',').map(x => x.trim()).filter(Boolean);
   return o;
 }
 function whenFields(defTurn = '') {
   return `<label>Cuándo</label><div class="row"><select id="gnWm"><option value="date">desde la fecha</option><option value="turn">desde el turno</option></select>
     <input id="gnWv" placeholder="MM/DD/AAAA" value="${esc(defTurn)}" style="width:110px"></div>
-    <label>Probabilidad por turno (%)</label><input id="gnPct" type="number" min="1" max="100" value="100">`;
+    <label for="gnPct">Probabilidad por turno (%)</label><input id="gnPct" type="number" min="1" max="100" value="100">`;
 }
 function whenRead() { const m = $('#gnWm').value, v = $('#gnWv').value.trim(); return m === 'turn' ? { turn: +v || 1 } : { date: v }; }
 function bindWhen() { $('#gnWm').onchange = () => { $('#gnWv').placeholder = $('#gnWm').value === 'turn' ? 'turno' : 'MM/DD/AAAA'; }; }
@@ -2605,13 +2613,14 @@ async function newGeneric(kind) {
       d.innerHTML = `<b>Elección ${i}</b><div class="grid"><label>Botón</label><input id="${p}title" placeholder="p. ej. Aceptar el ultimátum"><label>Explicación</label><input id="${p}desc">
         <label>Efecto</label><select id="${p}type">${EFF_TYPES.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select><div id="${p}f" class="grid" style="grid-column:1/-1;margin:0"></div></div>`;
       $('#gnChoices').appendChild(d);
+      if (i > 1) $('#' + p + 'type').value = 'none';      // the 2nd choice is the passive one (no war on both buttons)
       const sync = () => { $('#' + p + 'f').innerHTML = effFields(p, $('#' + p + 'type').value); }; $('#' + p + 'type').onchange = sync; sync();
       $('#gnAiC').innerHTML = [...Array(nCh())].map((_, k) => `<option value="${k}">elección ${k + 1}</option>`).join('');
     };
     const draw = () => {
       const k = v('gnEv'), F = $('#gnEvF'), owner = `<label>País del evento</label>${cs('gnOwner')}`;
-      const texts = '<label>Título de la ventana</label><input id="gnTitle" placeholder="(automático)"><label>Texto</label><textarea id="gnText" rows="2" placeholder="(opcional)"></textarea>';
-      const fixed = { gov: 'gov', resource: 'resource', embargo: 'embargo', war1: 'war', independence: 'independence', units: 'units', culture: 'culture' }[k];
+      const texts = '<label for="gnEvTitle">Título de la ventana</label><input id="gnEvTitle" placeholder="(automático)"><label>Texto</label><textarea id="gnText" rows="2" placeholder="(opcional)"></textarea>';
+      const fixed = { gov: 'gov', resource: 'resource', embargo: 'embargo', war1: 'war', independence: 'independence', units: 'units' }[k];
       if (k === 'war') F.innerHTML = `<label>Atacante</label>${cs('gnAtt')}<label>Objetivos</label><div>${multi('gnTo')}</div><label>Fecha (MM/DD/AAAA)</label><input id="gnDate" placeholder="03/01/1940"><label>Probabilidad por turno (%)</label><input id="gnPct" type="number" value="80">`;
       else if (k === 'protect') F.innerHTML = `<label>Protector</label>${cs('gnPro')}<label>Protegido</label>${cs('gnPrd')}<label>Agresor</label>${cs('gnAgg')}<label>Reacción</label><select id="gnRea"><option value="war">declarar la guerra</option><option value="embargo">embargar</option></select><label>Probabilidad por turno (%)</label><input id="gnPct" type="number" value="30">`;
       else if (k === 'liberate') F.innerHTML = `<label>Ideología</label><select id="gnGov">${o(info.govs)}</select><div class="hint muted">Copia la decisión «GENERIC_DemocraticLiberateCountryDecision»: al conquistar la capital histórica de un país liberable, un país de esta ideología puede crearlo como aliado con su misma ideología.</div>`;
@@ -2630,7 +2639,7 @@ async function newGeneric(kind) {
       if (k === 'war') return ['/api/scen/bulk', { action: 'war_event', attacker: v('gnAtt'), defenders: sel('gnTo'), date: v('gnDate'), pct: +v('gnPct') || 80 }];
       if (k === 'protect') return ['/api/scen/bulk', { action: 'protect', protector: v('gnPro'), protected: v('gnPrd'), aggressor: v('gnAgg'), reaction: v('gnRea'), pct: +v('gnPct') || 30 }];
       if (k === 'liberate') return ['/api/scen/event_template', { kind: 'liberate', gov: v('gnGov') }];
-      const base = { owner: v('gnOwner'), title: v('gnTitle'), text: $('#gnText').value, pct: +v('gnPct') || 100, ...whenRead() };
+      const base = { owner: v('gnOwner'), title: v('gnEvTitle'), text: $('#gnText').value, pct: +v('gnPct') || 100, ...whenRead() };
       if (k === 'decision') return ['/api/scen/event_template', { kind: 'decision', ...base, ai_choice: +v('gnAiC') || 0, ai_pct: +v('gnAiP') || 0,
         choices: [...Array(nCh())].map((_, i) => { const p = 'gnC' + (i + 1) + '_'; return { title: v(p + 'title'), desc: v(p + 'desc'), effects: [effRead(p, v(p + 'type'))] }; }) }];
       const kind = k === 'war1' ? 'war' : k;
@@ -2971,6 +2980,8 @@ $('#revert').onclick = async () => {
   if (!confirm('¿Descartar todos los cambios sin guardar de este escenario?')) return;
   await api('/api/scen/revert', { name: S.scen }); openScenario(S.scen);
 };
+$('#valFilter').onchange = () => { const f = $('#valFilter').value;
+  $('#vallist').querySelectorAll('.issue').forEach(d => { d.hidden = f === 'error' ? !d.classList.contains('error') : f === 'events' ? d.dataset.cat !== 'event' : false; }); };
 $('#validate').onclick = async event => {
   $('#vallist').innerHTML = '<p class="muted">Comprobando…</p>'; valDlg.showModal();
   let r;
@@ -2980,12 +2991,14 @@ $('#validate').onclick = async event => {
     r = await api('/api/scen/validate_object', { name: S.scen, id: event.objectId, values });
   } else r = await api('/api/scen/validate?name=' + encodeURIComponent(S.scen));
   if (r.error) { $('#vallist').textContent = r.error; return; }
+  // errors first; every other level («warning» from event_lint, «aviso» elsewhere) shows as «aviso»
+  r.issues = r.issues.map(i => ({ ...i, level: i.level === 'error' ? 'error' : 'aviso' })).sort((a, b) => (a.level !== 'error') - (b.level !== 'error'));
   const e = r.issues.filter(i => i.level === 'error').length;
   $('#valsum').textContent = `${e} errores, ${r.issues.length - e} avisos`;
   const fixable = r.issues.filter(i => i.fix && i.fix.kind === 'capital'), dips = r.issues.filter(i => i.fix && i.fix.kind === 'dip');
   $('#vallist').innerHTML = (fixable.length ? `<div class="note"><b>${fixable.length}</b> nación(es) rendida(s) sin capital liberable: se les puede asignar como capital anhelada la ciudad de más IPUs de sus regiones históricas.
       <button class="btn small primary" id="fixAllCap">Asignar capital a todas</button></div>` : '') +
-    (r.issues.length ? r.issues.map((i, n) => `<div class="issue ${i.level}" data-id="${i.id ?? ''}"><b>${i.level}</b> ${esc(i.msg)}
+    (r.issues.length ? r.issues.map((i, n) => `<div class="issue ${i.level}" data-cat="${i.cat || ''}" data-id="${i.id ?? ''}"><b>${i.level}</b> ${esc(i.msg)}
       ${i.fix && i.fix.kind === 'capital' ? `<br><button class="btn small" data-fixcap="${esc(i.fix.country)}">Asignar capital: ${esc(i.fix.city)} (${esc(i.fix.region)})</button>` : ''}
       ${i.fix && i.fix.kind === 'range' ? `<br><button class="btn small" data-fixrange='${esc(JSON.stringify({ id: i.fix.id, prop: i.fix.prop, value: i.fix.value }))}'>${esc(i.fix.label)}</button>` : ''}
       ${i.fix && i.fix.kind === 'dupe' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixdupe='${esc(JSON.stringify(c))}'>${esc(c.label)}</button>`).join(' ') : ''}
@@ -2996,6 +3009,7 @@ $('#validate').onclick = async event => {
       ${i.fix && i.fix.kind === 'evreg' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixevreg='${esc(JSON.stringify(c))}'>${esc(c.label)}</button>`).join(' ') : ''}
       ${i.fix && i.fix.kind === 'landless' ? '<br>' + i.fix.choices.map(c => `<button class="btn small" data-fixland='${esc(JSON.stringify({ country: i.fix.country, ...c }))}'>${esc(c.label)}</button>`).join(' ') : ''}
       ${i.fix && i.fix.kind === 'dip' ? '<br>' + (i.fix.choices || [{ use: i.fix.use, label: i.fix.label }]).map(c => `<button class="btn small" data-fixdip='${esc(JSON.stringify({ a: i.fix.a, b: i.fix.b, use: c.use }))}'>${esc(c.label)}</button>`).join(' ') : ''}</div>`).join('') : '<div class="note">Sin problemas.</div>');
+  $('#valFilter').hidden = !r.issues.length; $('#valFilter').value = 'all'; $('#valFilter').onchange();
   $('#vallist').querySelectorAll('.issue[data-id]').forEach(d => d.onclick = ev => { if (ev.target.closest('button')) return; if (d.dataset.id) { valDlg.close(); openObj(+d.dataset.id); } });
   const fixCaps = async only => {
     const f = await api('/api/scen/fix_capitals', { name: S.scen, countries: only });
@@ -3395,7 +3409,7 @@ $('#convGo').onclick = async () => {
   const to = $('#convTo').value;
   $('#convGo').disabled = true; $('#convWait').textContent = 'Convirtiendo… (puede tardar un minuto)';
   const r = await api('/api/scen/convert', { name: S.scen, to, out: $('#convOut').value.trim(), colors: $('#convColors').checked,
-    infra: $('#convInfra').value, units_only: !!$('#convUnits').value, complete_new: !!$('#convNew').value, remove_partisan_event: !!$('#convPart').value, skip_images: !!$('#convImg').value, regionpack: $('#convMap').value });
+    infra: $('#convInfra').value, units_only: !!$('#convUnits').value, complete_new: !!$('#convNew').value, restore_research: !!$('#convRestore').value, remove_partisan_event: !!$('#convPart').value, skip_images: !!$('#convImg').value, regionpack: $('#convMap').value });
   $('#convGo').disabled = false; $('#convWait').textContent = '';
   if (r.error) { $('#convRes').textContent = 'ERROR: ' + r.error; return; }
   $('#convRes').textContent = r.resumen;

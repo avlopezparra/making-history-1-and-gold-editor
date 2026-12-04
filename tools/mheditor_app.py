@@ -83,6 +83,9 @@ def lang():
 
 def main():
     os.environ['MH_ROOT'] = data_root()
+    if '--mcp' in sys.argv:     # MCP server on stdin/stdout for AI clients (mh_mcp.py), no window
+        import mh_mcp
+        return mh_mcp.main(sys.argv[sys.argv.index('--mcp') + 1:])
     import webview
     if not server_up(PORT):
         threading.Thread(target=run_server, args=(PORT,), daemon=True).start()
