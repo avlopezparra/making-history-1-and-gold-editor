@@ -37,6 +37,20 @@ def nif_textures(path):
     return _CACHE[key]
 
 
+def external_textures(path):
+    """Lower-case file names of the .nif's external textures (Use External = 1)."""
+    import nif as N
+    key = ('ext', path, os.stat(path).st_mtime)
+    if key not in _CACHE:
+        try:
+            n = N.Nif.load(path)
+            _CACHE[key] = {os.path.basename(N.string(b.get('File Name', '')).replace('\\', '/')).lower()
+                           for b in n.blocks if b['_type'] == 'NiSourceTexture' and b.get('Use External') == 1}
+        except Exception:      # unreadable .nif: keep the name match
+            _CACHE[key] = {t.lower() for t in nif_textures(path)}
+    return _CACHE[key]
+
+
 def model_status(file_name, scen_dir=None):
     """{'model': 'scenario'|'game'|'missing', 'textures': [..propias..], 'nif': ruta usada}"""
     rel = rel_path(file_name)
@@ -56,6 +70,8 @@ def model_status(file_name, scen_dir=None):
         if os.path.isdir(d):
             have = {f.lower() for f in os.listdir(d)}
             tex = [t for t in nif_textures(gp) if t.lower() in have]
+            if tex:     # a loose file only replaces an external texture: the game's are all embedded in the .nif
+                tex = [t for t in tex if t.lower() in external_textures(gp)]
     return {'model': 'game', 'textures': tex, 'nif': gp}
 
 

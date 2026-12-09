@@ -461,7 +461,8 @@ def _convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra
     def ignore(d, names):
         # without images: those in subfolders (ui/: flags, portraits...) are not copied, only the root ones
         # (Title.tga, Button.tga... used by the scenario menu)
-        if not skip_images or os.path.abspath(d) == src_dir:
+        # ui/art/3D: textures of the scenario's own models (the .nif files reference them next to them): always copied
+        if not skip_images or os.path.abspath(d) == src_dir or os.path.join('art', '3d') in os.path.abspath(d).lower():
             return []
         out = [n for n in names if os.path.splitext(n)[1].lower() in IMAGE_EXT and os.path.isfile(os.path.join(d, n))]
         for n in out:

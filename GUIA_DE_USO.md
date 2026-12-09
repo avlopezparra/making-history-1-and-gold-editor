@@ -1,4 +1,4 @@
-# Guía de uso de MHEditor (Making History 1 & Gold Editor 4.2)
+# Guía de uso de MHEditor (Making History 1 & Gold Editor 4.3)
 
 Cómo usar el editor para crear y cambiar escenarios, mapas (regionpacks), imágenes y modelos 3D de unidades de
 **Making History: The Calm and The Storm (MH1)** y **Making History Gold**. Pensada para jugadores y modders.
@@ -30,7 +30,7 @@ Cómo usar el editor para crear y cambiar escenarios, mapas (regionpacks), imág
 
 ### Descarga y primer arranque
 1. Abre la [página de Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/) y descarga
-   **MHEditor.&lt;versión&gt;.zip** (por ejemplo `MHEditor.4.2.zip`).
+   **MHEditor.&lt;versión&gt;.zip** (por ejemplo `MHEditor.4.3.zip`).
 2. Descomprímelo en una carpeta normal (no dentro de la carpeta del juego).
 3. Abre `MHEditor\MHEditor.exe`. Cargar el mapa tarda unos segundos; luego aparece el editor **Mapa (regiones)**.
 
@@ -507,15 +507,25 @@ Abre **Editores › Modelos 3D** y elige el **Escenario**.
   tamaño con las mismas proporciones; otras proporciones se rechazan. No cambies la insignia `*-Decal.tga`: la pone el
   juego según el país.
 - **Importar un modelo**: el modelo elegido es la plantilla (se conservan sus nodos, animaciones y las formas de **Conservar**).
-  1. En **Importar modelo (malla y huesos)**, elige el archivo: `.glb`, `.gltf` + `.bin`, `.obj` + `.mtl`, `.nif`, `.blend`
-     (necesita Blender instalado) o un `.zip` con el modelo y sus texturas. Con `.obj` o `.gltf`, elige el modelo **y** sus
-     archivos a la vez (Ctrl+clic); si no, se importa sin texturas.
+  1. En **Importar modelo (malla y huesos)**, elige el archivo: `.glb`, `.gltf` + `.bin`, `.obj` + `.mtl`, `.fbx`, `.nif`,
+     `.blend` (necesita Blender instalado) o un `.zip` con el modelo y sus texturas. Con `.obj`, `.gltf`, `.fbx` o un `.nif`
+     con texturas externas, elige el modelo **y** sus archivos e imágenes a la vez (Ctrl+clic); si no, se importa sin
+     texturas. El editor te dice qué archivos nombra el modelo que no elegiste.
   2. **Ejes del .nif**, **Conservar**, **Mismo tamaño que el modelo de la plantilla** y **Nodo por defecto** si hace falta.
   3. **Vista previa** y luego **Guardar en el escenario y vincular**.
-- Al guardar se escribe `<escenario>\ui\art\3D\Custom\<Sprite>.nif` (con sus texturas) y el sprite de la unidad apunta ahí.
-  Un escenario sin tablas de sprites propias recibe antes una copia de las del juego actual. **Guardar SpriteLib** solo
-  hace falta para otros cambios pendientes.
-- Compruébalo: vuelve a cargar la lista de modelos y mira la unidad en el mapa y en combate dentro del juego.
+- Al guardar se escribe `<escenario>\ui\art\3D\Custom\<Sprite>.nif` con sus texturas al lado como `<Sprite>_<n>.tga` (los
+  `.png` y `.jpg` se convierten) y el sprite de la unidad apunta ahí. Un escenario sin tablas de sprites propias recibe
+  antes una copia de las del juego actual. **Guardar SpriteLib** solo hace falta para otros cambios pendientes. Mientras
+  una vista previa de importación no esté guardada, no puedes editar texturas.
+- Los modelos oficiales llevan las texturas dentro del `.nif`: un `.tga` suelto a su lado no cambia nada. Para cambiarles
+  la textura, usa **Editar textura** y guarda.
+- ¿Hiciste el modelo en **NifSkope**? Déjalo en la versión 10.2.0.0 (la 10.1.0.0 también sirve), pon a las texturas solo el
+  nombre del archivo (`casco.tga`, no `C:\...\casco.tga`, o la unidad sale rosa) y deja la imagen junto al `.nif`. Los
+  archivos de juegos más nuevos (p. ej. Civilization IV, 20.0.0.4) no cargan en Making History: impórtalos aquí, sobre un
+  modelo del juego.
+- Al convertir el escenario a Gold, los modelos y sus texturas van con él.
+- Compruébalo: vuelve a cargar la lista de modelos y mira la unidad en el mapa y en combate dentro del juego. Si sale rosa
+  o de un solo color, el juego no encontró su textura.
 
 ### Validar antes de jugar
 - **Editor de escenarios › Validar**: la ventana **Validación** lista errores (lo más probable es que el juego no cargue

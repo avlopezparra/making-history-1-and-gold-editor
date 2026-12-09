@@ -33,4 +33,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: MHEditor.*.zip
-          body_path: CHANGELOG_4.2.md
+          body_path: CHANGELOG_4.3.md

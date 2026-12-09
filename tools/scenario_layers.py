@@ -114,7 +114,10 @@ def rename_copy(dst, new_name, local_shared=False):
             continue
         raw = open(f, 'rb').read().decode('utf-8')
         if local_shared and fn == 'scenario.xml':
-            raw = re.sub(r'(name="fileSharedData" value=")[^"]*[\\/]([^"\\/]+")', r'\1\2', raw)
+            # only files that were copied in: a ref to a file the editor could not find keeps its path (else the game
+            # stops on "Failed to open file .../sharedData.xml")
+            raw = re.sub(r'(name="fileSharedData" value=")[^"]*[\\/]([^"\\/]+)(")',
+                         lambda m: m.group(1) + m.group(2) + m.group(3) if os.path.exists(os.path.join(dst, m.group(2))) else m.group(0), raw)
         for k in ('strName', 'strDisplayName'):
             raw = re.sub(r'(name="%s" value=")[^"]*(")' % k, lambda m: m.group(1) + new_name + m.group(2), raw, count=1)
         open(f, 'wb').write(raw.encode('utf-8'))

@@ -134,13 +134,16 @@ def _write_to_scenario(s, sprite_id, n, src_path):
     dst = os.path.join(s.dir, *rel.split('/'))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
-    for p in (dst, os.path.splitext(dst)[0] + '.kf'):
+    prefix = nm.replace(' ', '_')
+    import glob
+    for p in [dst, os.path.splitext(dst)[0] + '.kf'] + glob.glob(os.path.join(glob.escape(os.path.dirname(dst)), glob.escape(prefix) + '_*.tga')):
         if os.path.exists(p):
             bk = os.path.join(sc.BACKUP_ROOT, 'modelos', stamp, os.path.relpath(p, sc.SCEN_ROOT))
             os.makedirs(os.path.dirname(bk), exist_ok=True)
             shutil.copy2(p, bk)
             notes.append('respaldo: %s' % bk)
-    notes += _bring_textures(n, os.path.dirname(os.path.abspath(src_path)), os.path.dirname(dst))
+    notes += _bring_textures(n, os.path.dirname(os.path.abspath(src_path)), os.path.dirname(dst), prefix)
+    n.compact()     # drops the NiPixelData of the textures now written as files
     data = n.to_bytes()
     N.Nif.parse(data)       # check: read back
     with open(dst, 'wb') as f:
@@ -170,29 +173,65 @@ def _write_to_scenario(s, sprite_id, n, src_path):
     return notes, sc.STORE.eid(el)
 
 
-def _bring_textures(n, src_dir, dst_dir):
-    """External textures of n (the game reads them next to the .nif) copied from the original folder to Custom/.
-    A different file of the same name already in Custom/ (another unit's) is not overwritten: that texture is embedded."""
+def _bring_textures(n, src_dir, dst_dir, prefix):
+    """Textures as the working mods ship them (models edited in NifSkope): a .tga/.dds file next to the .nif, referenced by
+    its bare name (a full path left the model pink in game: MH forum, 2011).
+    - New textures (import, «Importar textura»; marked '_new' by nif_mesh) -> <prefix>_<n>.tga in Custom/.
+    - External ones of the template -> copied from its folder; .png/.jpg converted to .tga (game and mods only use .tga/.dds/.bmp).
+      A different file of the same name already in Custom/ (another unit's) is not overwritten: it gets its own name."""
     import filecmp
     notes = []
-    if os.path.normcase(src_dir) == os.path.normcase(dst_dir):
-        return notes
-    for i, b in enumerate(n.blocks):
-        if b['_type'] != 'NiSourceTexture' or b.get('Use External') == 0:
+    srcs = [i for i, b in enumerate(n.blocks) if b['_type'] == 'NiSourceTexture']
+    used = {os.path.basename(N.string(n.blocks[i].get('File Name', '')).replace('\\', '/')).lower()
+            for i in srcs if n.blocks[i].get('Use External') == 1 and not n.blocks[i].get('_new')}
+
+    def free(stem):
+        k = 0
+        while ('%s_%d.tga' % (stem, k)).lower() in used:
+            k += 1
+        used.add(('%s_%d.tga' % (stem, k)).lower())
+        return '%s_%d.tga' % (stem, k)
+    for i in srcs:
+        b = n.blocks[i]
+        if b.pop('_new', False):
+            img, _ = M.texture_image(n, i)
+            fn = free(prefix)
+            _save_tga(img, os.path.join(dst_dir, fn))
+            M.set_texture(n, i, None, embed=False, file_name=fn)
+            notes.append('textura %s' % fn)
             continue
-        f = M.texture_path(N.string(b.get('File Name', '')), src_dir)
-        if not f:
+        if b.get('Use External') != 1:
             continue
-        t = M.texture_path(os.path.basename(f), dst_dir) or os.path.join(dst_dir, os.path.basename(f))
-        if not os.path.exists(t):
-            shutil.copy2(f, t)
-            notes.append('copiada textura %s' % os.path.basename(f))
-        elif not filecmp.cmp(f, t, shallow=False):
-            img, _ = M.texture_image(n, i, src_dir)
-            if img is not None:
-                M.set_texture(n, i, img)
-                notes.append('textura %s incrustada (otra con ese nombre ya está en Custom)' % os.path.basename(f))
+        name = N.string(b.get('File Name', ''))
+        f = M.texture_path(name, src_dir)
+        if not f:       # e.g. «*-decal.tga»: the game puts the country's insignia
+            if name != os.path.basename(name.replace('\\', '/')):
+                b['File Name'] = N.set_string(os.path.basename(name.replace('\\', '/')))
+            continue
+        base = os.path.basename(f)
+        convert = os.path.splitext(base)[1].lower() not in ('.tga', '.dds', '.bmp')
+        if convert:
+            base = os.path.splitext(base)[0] + '.tga'
+        t = os.path.join(dst_dir, base)
+        if os.path.exists(t) and os.path.normcase(os.path.abspath(t)) != os.path.normcase(os.path.abspath(f)) \
+                and (convert or not filecmp.cmp(f, t, shallow=False)):
+            base = free(prefix)
+            t = os.path.join(dst_dir, base)
+        if os.path.normcase(os.path.abspath(t)) != os.path.normcase(os.path.abspath(f)):
+            if convert:
+                _save_tga(M.texture_image(n, i, src_dir)[0], t)
+            elif not os.path.exists(t):
+                shutil.copy2(f, t)
+            notes.append('textura %s' % base)
+        if name != base:
+            b['File Name'] = N.set_string(base)
     return notes
+
+
+def _save_tga(img, path):
+    """Uncompressed TGA, 24-bit or 32-bit if it has transparency, power-of-two sides (as the game's textures)."""
+    img = M._pow2(img.convert('RGBA'))
+    (img if img.getextrema()[3][0] < 255 else img.convert('RGB')).save(path, 'TGA')
 
 
 def _ref_exists(s, ref):
@@ -332,25 +371,24 @@ def import_model(s, p):
     ext = p.get('ext', 'glb').lower()
     # files chosen together with the model (.mtl, textures, .bin): {name: data URL}
     side = {k: base64.b64decode(v.split(',', 1)[-1]) for k, v in (p.get('extra') or {}).items()}
-    if ext == 'zip':
+    if ext == 'zip':       # the model and its side files inside: same as choosing them together
         z = zipfile.ZipFile(io.BytesIO(raw))
-        files = {os.path.basename(k): z.read(k) for k in z.namelist() if not k.endswith('/')}
-        g = next((k for k in files if k.lower().endswith(('.glb', '.gltf'))), None)
-        o = next((k for k in files if k.lower().endswith('.obj')), None)
-        if g:
-            meshes = M.load_gltf_meshes(files[g], files)
-        elif o:
-            meshes = M.load_obj_meshes(files[o].decode('utf-8', 'replace'), files)
-        else:
-            raise ValueError('el .zip no tiene .glb, .gltf ni .obj')
-    elif ext in ('glb', 'gltf'):
+        side = {os.path.basename(k): z.read(k) for k in z.namelist() if not k.endswith('/')}
+        main = next((k for e in ('.glb', '.gltf', '.fbx', '.obj', '.nif') for k in side if k.lower().endswith(e)), None)
+        if not main:
+            raise ValueError('el .zip no tiene .glb, .gltf, .fbx, .obj ni .nif')
+        ext, raw = main.rsplit('.', 1)[1].lower(), side.pop(main)
+    axes = p.get('axes') or 'mh'
+    if ext in ('glb', 'gltf'):
         meshes = M.load_gltf_meshes(raw, side)
     elif ext == 'blend':
         meshes = M.load_gltf_meshes(blend_to_glb(raw))
     elif ext == 'obj':
         meshes = M.load_obj_meshes(raw.decode('utf-8', 'replace'), side)
-    elif ext == 'nif':
-        meshes = M.load_nif_meshes(N.Nif.parse(raw), axes=p.get('axes') or 'mh')
+    elif ext == 'nif':      # its external textures come from the files chosen with it (as next to the .nif)
+        meshes = M.load_nif_meshes(N.Nif.parse(raw), side, axes=axes)
+    elif ext == 'fbx':
+        meshes = M.load_fbx_meshes(raw, side, axes=axes)
     else:
         raise ValueError('formato no soportado: %s' % ext)
     keep = tuple(p.get('keep') or M.KEEP_DEFAULT)
@@ -375,7 +413,8 @@ def _missing_side(ext, raw, files):
     import json
     if ext == 'obj':
         mtls = re.findall(r'^[ \t]*mtllib[ \t]+(.+?)\s*$', raw.decode('utf-8', 'replace'), re.M)
-        names = list(mtls)
+        # a lone image chosen without the .mtl is used as the texture (load_obj_meshes)
+        names = [] if any(k.lower().endswith(('.png', '.jpg', '.jpeg', '.tga', '.bmp', '.dds')) for k in files) else list(mtls)
         for m in mtls:
             mtl = M._side_file(files, m)
             if mtl is not None:     # «map_Kd -bm 1 tex.png»: options before the file, as load_obj_meshes reads it
@@ -383,6 +422,16 @@ def _missing_side(ext, raw, files):
                           for x in re.findall(r'^[ \t]*map_Kd[ \t]+(.+?)\s*$', mtl.decode('utf-8', 'replace'), re.M)]
     elif ext == 'gltf':
         names = [x['uri'] for x in json.loads(raw).get('images', []) if x.get('uri') and not x['uri'].startswith('data:')]
+    elif ext == 'nif':      # external textures (the insignia *-decal.tga is put by the game)
+        n = N.Nif.parse(raw)
+        return sorted({os.path.basename(N.string(b.get('File Name', '')).replace('\\', '/')) for i, b in enumerate(n.blocks)
+                       if b['_type'] == 'NiSourceTexture' and b.get('Use External') == 1 and N.string(b.get('File Name', ''))
+                       and 'decal' not in N.string(b.get('File Name', '')).lower() and M.texture_image(n, i, files)[0] is None})
+    elif ext == 'fbx':      # textures the .fbx does not carry inside
+        import fbx_read
+        vids = [o for o in fbx_read.load(raw).find('Objects').children if o.name == 'Video']
+        names = [v.find('RelativeFilename').props[0] for v in vids if v.find('RelativeFilename') is not None and v.find('RelativeFilename').props[0]
+                 and not (v.find('Content') is not None and v.find('Content').props and len(v.find('Content').props[0]))]
     else:
         return []
     return [os.path.basename(x.replace('\\', '/')) for x in names if M._side_file(files, x) is None]

@@ -93,7 +93,11 @@ def texture_image(n, src_index, nif_dir=None):
         w, h, bpp = mm['Width'], mm['Height'], pd['Bytes Per Pixel']
         raw = pd['Pixel Data'][mm['Offset']:mm['Offset'] + w * h * bpp]
         return Image.frombytes('RGB' if bpp == 3 else 'RGBA', (w, h), bytes(raw)).convert('RGBA'), fname
-    f = texture_path(fname, nif_dir)
+    if isinstance(nif_dir, dict):     # files chosen with an imported .nif {name: bytes}: same lookup as next to the .nif
+        stem = os.path.splitext(os.path.basename(fname.replace('\\', '/')))[0]
+        f = next((io.BytesIO(d) for c in (fname, stem + '.dds', stem + '.tga') if fname for d in [_side_file(nif_dir, c)] if d is not None), None)
+    else:
+        f = texture_path(fname, nif_dir)
     if f:
         try:
             return Image.open(f).convert('RGBA'), fname
@@ -367,7 +371,11 @@ def _pixel_block(img, sig=None):
          'Mipmaps': [{'Width': w, 'Height': h, 'Offset': 0}], 'Num Pixels': len(raw), 'Pixel Data': raw}
     # format signature as written by the game's .nif files (with another one, the game reads colors wrong); the template's
     # own first: infantry ship another one, and a foreign one makes MH1 paint the unit in player colours
-    b['Old Fast Compare'] = (sig or {}).get(b['Bits Per Pixel']) or (b'\x81\x08\x82 \x00\x08\x10\x18' if alpha else b'`\x08\x82\x00\x00\x08\x10\x00')
+    # template without this bit depth: the same family's other signature (infantry/flags/halo use «...41...», seen in game files)
+    fam = any(s[5:6] == b'A' for s in (sig or {}).values())
+    b['Old Fast Compare'] = (sig or {}).get(b['Bits Per Pixel']) or (
+        (b'\x81\x08\x82 \x00A\x0c\x00' if alpha else b'`\x08\x82\x00\x00A\x00\x00') if fam else
+        (b'\x81\x08\x82 \x00\x08\x10\x18' if alpha else b'`\x08\x82\x00\x00\x08\x10\x00'))
     return b
 
 
@@ -394,6 +402,7 @@ def set_texture(n, src_index, img, embed=True, file_name=None):
     if file_name:
         st['File Name'] = N.set_string(file_name)
     if embed:
+        st['_new'] = True       # not written to the .nif: models_api saves it as a .tga next to the .nif
         img = _pow2(img)
         old = st.get('Pixel Data', -1) if st.get('Use External') == 0 else -1
         sig = _signatures(n, old)
@@ -406,9 +415,11 @@ def set_texture(n, src_index, img, embed=True, file_name=None):
             st['Pixel Data'] = n.add(_pixel_block(img, sig))
             st.setdefault('Direct Render', 0)
     else:
+        st.pop('_new', None)
         st['Use External'] = 1
         st['Unknown Link'] = -1
         st.pop('Pixel Data', None)
+        st['Format Prefs'] = {'Pixel Layout': 5, 'Use Mipmaps': 2, 'Alpha Format': 3}   # as NifSkope's «Add texture» (mod models)
 
 
 def textures_list(n, nif_dir=None):
@@ -483,6 +494,29 @@ def _gltf_local(nd):
     return m
 
 
+def _palette(col):
+    """Vertex colours -> (64×64 palette texture, UVs at each vertex's colour): the game's materials ignore vertex colours."""
+    from PIL import Image
+    c = np.clip(np.asarray(col, float)[:, :3], 0, 1) ** (1 / 2.2)     # glTF vertex colours are linear
+    strip = Image.fromarray(np.round(c * 255).astype(np.uint8).reshape(1, -1, 3), 'RGB').quantize(256)
+    idx = np.asarray(strip).reshape(-1).astype(int)
+    pal = strip.getpalette()[:768]
+    pal += [0] * (768 - len(pal))
+    img = Image.frombytes('RGB', (16, 16), bytes(pal)).resize((64, 64), Image.NEAREST).convert('RGBA')   # 4×4 texels per colour
+    return img, np.c_[(idx % 16 + .5) / 16, (idx // 16 + .5) / 16]
+
+
+def _vnormals(pos, tris):
+    """Smooth vertex normals (models without them were lit as a flat [0,0,1])."""
+    nor = np.zeros((len(pos), 3))
+    if len(tris):
+        t = np.asarray(tris, int)
+        f = np.cross(pos[t[:, 1]] - pos[t[:, 0]], pos[t[:, 2]] - pos[t[:, 0]])
+        for k in range(3):
+            np.add.at(nor, t[:, k], f)
+    return nor / np.maximum(np.linalg.norm(nor, axis=1, keepdims=True), 1e-12)
+
+
 def load_gltf_meshes(data, files=None):
     """-> lista de {name, parent_names, world(Z-arriba), pos, nor, uv, tris, image, skin:{joints:[nombres], ibm, J, W}}"""
     from PIL import Image
@@ -500,7 +534,7 @@ def load_gltf_meshes(data, files=None):
             wcache[i] = gworld(par[i]) @ m if i in par else m
         return wcache[i]
     to_z = np.linalg.inv(ZUP)
-    imgs = {}
+    imgs, textured = {}, set()
 
     def image(mat_i):
         if mat_i is None:
@@ -509,20 +543,32 @@ def load_gltf_meshes(data, files=None):
             return imgs[mat_i]
         mat = doc['materials'][mat_i]
         im = None
-        bct = mat.get('pbrMetallicRoughness', {}).get('baseColorTexture')
+        pbr = mat.get('pbrMetallicRoughness', {})
+        sg = mat.get('extensions', {}).get('KHR_materials_pbrSpecularGlossiness', {})   # older exporters (spec-gloss)
+        bct = pbr.get('baseColorTexture') or sg.get('diffuseTexture')
         if bct is not None:
-            src = doc['images'][doc['textures'][bct['index']]['source']]
+            tx = doc['textures'][bct['index']]
+            # EXT_texture_webp / KHR_texture_basisu keep the image index in the extension
+            si = tx.get('source', next((e['source'] for e in tx.get('extensions', {}).values() if isinstance(e, dict) and 'source' in e), None))
+            src = doc['images'][si] if si is not None else {}
+            raw = None
             if 'bufferView' in src:
                 v = doc['bufferViews'][src['bufferView']]
-                im = Image.open(io.BytesIO(bin_[v.get('byteOffset', 0):v.get('byteOffset', 0) + v['byteLength']])).convert('RGBA')
+                raw = bin_[v.get('byteOffset', 0):v.get('byteOffset', 0) + v['byteLength']]
             elif src.get('uri', '').startswith('data:'):
                 import base64
-                im = Image.open(io.BytesIO(base64.b64decode(src['uri'].split(',', 1)[1]))).convert('RGBA')
-            elif _side_file(files, src.get('uri', '')) is not None:   # texture file next to the .gltf
-                im = Image.open(io.BytesIO(_side_file(files, src['uri']))).convert('RGBA')
+                raw = base64.b64decode(src['uri'].split(',', 1)[1])
+            elif src.get('uri'):    # texture file next to the .gltf
+                raw = _side_file(files, src['uri'])
+            try:
+                im = Image.open(io.BytesIO(raw)).convert('RGBA') if raw is not None else None
+            except (OSError, ValueError):     # format PIL cannot read (KTX2): material colour
+                im = None
         if im is None:
-            f = mat.get('pbrMetallicRoughness', {}).get('baseColorFactor', [0.7, 0.7, 0.7, 1])
+            f = pbr.get('baseColorFactor') or sg.get('diffuseFactor') or [0.7, 0.7, 0.7, 1]
             im = Image.new('RGBA', (8, 8), tuple(int(255 * x) for x in f))
+        else:
+            textured.add(mat_i)
         imgs[mat_i] = im
         return im
     out = []
@@ -544,6 +590,8 @@ def load_gltf_meshes(data, files=None):
                  'pos': pos, 'nor': _acc(doc, bin_, at['NORMAL']).astype(float) if 'NORMAL' in at else None,
                  'uv': _acc(doc, bin_, at['TEXCOORD_0']).astype(float) if 'TEXCOORD_0' in at else None, 'tris': tris,
                  'image': image(prim.get('material')), 'skin': None}
+            if 'COLOR_0' in at and prim.get('material') not in textured:    # coloured by vertex, without texture
+                m['image'], m['uv'] = _palette(_acc(doc, bin_, at['COLOR_0']))
             if 'skin' in nd and 'JOINTS_0' in at:
                 sk = doc['skins'][nd['skin']]
                 ibm = _acc(doc, bin_, sk['inverseBindMatrices']).reshape(-1, 4, 4).transpose(0, 2, 1) if 'inverseBindMatrices' in sk \
@@ -607,7 +655,11 @@ def load_obj_meshes(text, files=None):
             elif p and p[0] == 'Kd' and m and m not in kd_of:
                 kd_of[m] = tuple(int(255 * min(1.0, max(0.0, float(x)))) for x in p[1:4])
     solid = {}
+    # an image chosen without .mtl (or a .mtl without map_Kd): the model's only texture
+    pics = [k for k in files if k.lower().endswith(('.png', '.jpg', '.jpeg', '.tga', '.bmp', '.dds'))]
+    lone = Image.open(io.BytesIO(files[pics[0]])).convert('RGBA') if len(pics) == 1 and not mtl_of else None
     to_z = np.linalg.inv(ZUP)
+    has_vn = bool(VN)
     V, VT, VN = np.array(V or [[0, 0, 0]]), np.array(VT or [[0, 0]]), np.array(VN or [[0, 0, 1]])
     out = []
     for key in order:
@@ -627,9 +679,11 @@ def load_obj_meshes(text, files=None):
         tf = mtl_of.get(key[1])
         if tf and _side_file(files, tf) is not None:
             img = Image.open(io.BytesIO(_side_file(files, tf))).convert('RGBA')
+        elif lone is not None:
+            img = lone
         elif key[1] in kd_of:      # material without texture: plain color
             img = solid.setdefault(kd_of[key[1]], Image.new('RGBA', (8, 8), kd_of[key[1]] + (255,)))
-        out.append({'name': key[0], 'parent_names': [], 'world': to_z, 'pos': np.array(pos, float), 'nor': np.array(nor, float),
+        out.append({'name': key[0], 'parent_names': [], 'world': to_z, 'pos': np.array(pos, float), 'nor': np.array(nor, float) if has_vn else None,
                     'uv': np.array(uv, float), 'tris': np.array(tris, np.uint32), 'image': img, 'skin': None})
     return out
 
@@ -744,6 +798,8 @@ def import_meshes(n, meshes, keep=KEEP_DEFAULT, default_parent=None, scale=1.0, 
         if m['name'] in kept:      # already in the template (insignia, muzzle flashes...)
             notes.append('%s: se conserva la de la plantilla' % m['name'])
             continue
+        if m['nor'] is None:
+            m['nor'] = _vnormals(m['pos'], m['tris'])
         target = dp
         for nm in [m['name']] + m['parent_names']:
             j = find_node(n, nm)
@@ -794,7 +850,8 @@ def import_meshes(n, meshes, keep=KEEP_DEFAULT, default_parent=None, scale=1.0, 
             key = id(m['image'])
             if key not in texcache:
                 src = {'_type': 'NiSourceTexture', **_empty_net(''), 'Use External': 0, 'File Name': N.set_string((m['name'] or 'tex') + '.tga'),
-                       'Format Prefs': {'Pixel Layout': 6, 'Use Mipmaps': 1, 'Alpha Format': 3}, 'Is Static': 1, 'Direct Render': 0}
+                       'Format Prefs': {'Pixel Layout': 6, 'Use Mipmaps': 1, 'Alpha Format': 3}, 'Is Static': 1, 'Direct Render': 0,
+                       '_new': True}    # models_api writes it as a .tga next to the .nif on save
                 src['Pixel Data'] = n.add(_pixel_block(_pow2(m['image']), sigs))
                 si = n.add(src)
                 tp = {'_type': 'NiTexturingProperty', **_empty_net(''), 'Apply Mode': 2, 'Texture Count': 7, 'Has Base Texture': 1,
@@ -943,6 +1000,113 @@ def load_nif_meshes(n, nif_dir=None, axes='mh'):
         out.append({'name': sh['name'], 'parent_names': [], 'world': A @ sh['world'], 'pos': sh['pos'].astype(float),
                     'nor': None if sh['nor'] is None else sh['nor'].astype(float), 'uv': sh['uv'] if sh['uv'] is not None else np.zeros((len(sh['pos']), 2)),
                     'tris': sh['tris'], 'image': img, 'skin': None})
+    return out
+
+
+def _euler(r):
+    """FBX rotation (degrees, XYZ order) -> 3x3."""
+    x, y, z = np.radians(np.asarray(r, float)[:3])
+    Rx = np.array([[1, 0, 0], [0, math.cos(x), -math.sin(x)], [0, math.sin(x), math.cos(x)]])
+    Ry = np.array([[math.cos(y), 0, math.sin(y)], [0, 1, 0], [-math.sin(y), 0, math.cos(y)]])
+    Rz = np.array([[math.cos(z), -math.sin(z), 0], [math.sin(z), math.cos(z), 0], [0, 0, 1]])
+    return Rz @ Ry @ Rx
+
+
+def _fbx_layer(geo, kind, key, dim, vert):
+    """Per-corner values of an FBX LayerElement (UV / Normals), or None."""
+    le = geo.find(kind)
+    if le is None or le.find(key) is None:
+        return None
+    data = np.asarray(le.find(key).props[0], float).reshape(-1, dim)
+    mapping = le.find('MappingInformationType').props[0] if le.find('MappingInformationType') is not None else 'ByPolygonVertex'
+    ix = le.find(key + 'Index') or le.find(key[:-1] + 'Index')      # «UVIndex», «NormalsIndex»
+    ref = le.find('ReferenceInformationType')
+    ix = np.asarray(ix.props[0], int) if ix is not None and ref is not None and ref.props[0] in ('IndexToDirect', 'Index') else None
+    if mapping == 'ByPolygonVertex':
+        return data[ix] if ix is not None else data[:len(vert)]
+    if mapping in ('ByVertice', 'ByVertex'):
+        return (data[ix] if ix is not None else data)[vert]
+    return None
+
+
+def load_fbx_meshes(data, files=None, axes='mh'):
+    """Binary FBX -> rigid meshes for import_meshes (rest pose, first UV set, diffuse texture embedded in the .fbx or
+    chosen with it). shortcut: no skin or FBX geometric offsets; a skinned .fbx imports as a static mesh."""
+    import fbx_read
+    from PIL import Image
+    r = fbx_read.load(data)
+    objs = {c.props[0]: c for c in r.find('Objects').children}
+    links = [c.props for c in r.find('Connections').children]
+    par = {a[1]: a[2] for a in links if a[0] == 'OO' and objs.get(a[1]) is not None and objs[a[1]].name == 'Model'}
+    kids = lambda oid, kind: [a[1] for a in links if a[2] == oid and objs.get(a[1]) is not None and objs[a[1]].name == kind]
+
+    def p70(o):
+        p = o.find('Properties70') if o is not None else None
+        return {c.props[0]: c.props[4:] for c in (p.children if p is not None else [])}
+
+    def gworld(k):
+        if objs.get(k) is None or objs[k].name != 'Model':
+            return np.eye(4)
+        pr = p70(objs[k])
+        T = np.eye(4)
+        T[:3, :3] = _euler(pr.get('PreRotation', [0, 0, 0])) @ _euler(pr.get('Lcl Rotation', [0, 0, 0])) * np.array(pr.get('Lcl Scaling', [1, 1, 1]), float)[None, :]
+        T[:3, 3] = pr.get('Lcl Translation', [0, 0, 0])
+        return gworld(par.get(k, 0)) @ T
+    up = (p70(r.find('GlobalSettings')).get('UpAxis') or [1])[0]
+    A = AXES['zup_y'] if axes == 'mh' and up == 2 else AXES[axes]     # 3ds Max writes Z up
+    imgs = {}
+
+    def image(mat):
+        if mat in imgs:
+            return imgs[mat]
+        ts = kids(mat, 'Texture')
+        ts.sort(key=lambda t: not any(a[1] == t and a[2] == mat and 'Diffuse' in str(a[3:4]) for a in links))   # diffuse first
+        im = None
+        for t in ts:
+            for o in [objs[v] for v in kids(t, 'Video')] + [objs[t]]:
+                c, fn = o.find('Content'), o.find('RelativeFilename') or o.find('FileName')
+                raw = bytes(c.props[0]) if c is not None and c.props and len(c.props[0]) else \
+                    _side_file(files, fn.props[0].replace('\\', '/')) if fn is not None and fn.props[0] else None
+                try:
+                    im = im or (Image.open(io.BytesIO(raw)).convert('RGBA') if raw else None)
+                except (OSError, ValueError):
+                    pass
+        if im is None:
+            col = p70(objs.get(mat)).get('DiffuseColor') or [0.6, 0.6, 0.6]
+            im = Image.new('RGBA', (8, 8), tuple(int(255 * min(1.0, max(0.0, x))) for x in col[:3]) + (255,))
+        imgs[mat] = im
+        return im
+    out = []
+    for mid, mo in objs.items():
+        if mo.name != 'Model' or len(mo.props) < 3 or mo.props[2] != 'Mesh' or not kids(mid, 'Geometry'):
+            continue
+        geo = objs[kids(mid, 'Geometry')[0]]
+        V = np.asarray(geo.find('Vertices').props[0], float).reshape(-1, 3)
+        P = np.asarray(geo.find('PolygonVertexIndex').props[0], int)
+        vert = np.where(P < 0, ~P, P)
+        uv = _fbx_layer(geo, 'LayerElementUV', 'UV', 2, vert)
+        nor = _fbx_layer(geo, 'LayerElementNormal', 'Normals', 3, vert)
+        le = geo.find('LayerElementMaterial')
+        pm = np.asarray(le.find('Materials').props[0], int) if le is not None and le.find('Materials') is not None else np.zeros(1, int)
+        mats = kids(mid, 'Material')
+        ends = np.nonzero(P < 0)[0]
+        groups = {}
+        for pi, (s, e) in enumerate(zip(np.r_[0, ends[:-1] + 1], ends)):
+            mt = int(pm[pi]) if len(pm) > 1 else int(pm[0]) if len(pm) else 0
+            groups.setdefault(mt, []).extend((s, s + k, s + k + 1) for k in range(1, e - s))     # fan
+        nm = mo.props[1].split('\x00')[0]
+        for mt, tri_c in sorted(groups.items()):
+            cs = np.array(tri_c, int).reshape(-1)
+            key = np.c_[vert[cs], np.round(uv[cs], 6) if uv is not None else np.zeros((len(cs), 2)),
+                        np.round(nor[cs], 4) if nor is not None else np.zeros((len(cs), 3))]
+            _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+            sel = cs[first]
+            out.append({'name': nm if len(groups) == 1 else '%s_%d' % (nm, mt), 'parent_names': [], 'world': A @ gworld(mid),
+                        'pos': V[vert[sel]], 'nor': nor[sel] if nor is not None else None,
+                        'uv': uv[sel] * [1, -1] + [0, 1] if uv is not None else np.zeros((len(sel), 2)),
+                        'tris': inv.reshape(-1, 3).astype(np.uint32), 'image': image(mats[mt] if mt < len(mats) else None), 'skin': None})
+    if not out:
+        raise ValueError('el .fbx no tiene mallas')
     return out
 
 

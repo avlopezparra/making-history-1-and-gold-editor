@@ -1,4 +1,4 @@
-# MHEditor user guide (Making History 1 & Gold Editor 4.2)
+# MHEditor user guide (Making History 1 & Gold Editor 4.3)
 
 How to use the editor to make and change scenarios, maps (regionpacks), images and 3D unit models for
 **Making History: The Calm and The Storm (MH1)** and **Making History Gold**. Written for players and modders.
@@ -29,7 +29,7 @@ How to use the editor to make and change scenarios, maps (regionpacks), images a
 
 ### Download and first start
 1. Open the [Releases page](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/) and download
-   **MHEditor.&lt;version&gt;.zip** (for example `MHEditor.4.2.zip`).
+   **MHEditor.&lt;version&gt;.zip** (for example `MHEditor.4.3.zip`).
 2. Unzip it into a normal folder (not inside the game folder).
 3. Run `MHEditor\MHEditor.exe`. Loading the map takes a few seconds; then the **Map (regions)** editor appears.
 
@@ -533,16 +533,25 @@ Open **Editors › 3D models** and pick the **Scenario**.
   `*-Decal.tga` insignia: the game sets it per country.
 - **Import a model**: the selected model is the template (its nodes, animations and the shapes in **Keep** (Conservar)
   stay).
-  1. In **Import model (mesh and bones)** (Importar modelo (malla y huesos)), choose the file: `.glb`, `.gltf` + `.bin`, `.obj` + `.mtl`, `.nif`, `.blend`
-     (needs Blender installed), or a `.zip` with the model and its textures. With `.obj` or `.gltf`, select the model **and**
-     its side files together (Ctrl+click), or it imports without textures.
+  1. In **Import model (mesh and bones)** (Importar modelo (malla y huesos)), choose the file: `.glb`, `.gltf` + `.bin`, `.obj` + `.mtl`, `.fbx`, `.nif`, `.blend`
+     (needs Blender installed), or a `.zip` with the model and its textures. With `.obj`, `.gltf`, `.fbx` or a `.nif` with
+     external textures, select the model **and** its side files and images together (Ctrl+click), or it imports without
+     textures; the editor lists the files the model names that you did not select.
   2. **.nif axes** (Ejes del .nif), **Keep**, **Same size as the template model** (Mismo tamaño que el modelo de la
      plantilla), **Default node** (Nodo por defecto) if needed.
   3. **Preview**, then **Save to scenario and link**.
-- Saving writes `<scenario>\ui\art\3D\Custom\<Sprite>.nif` (and its textures) and points the unit's sprite there. A
-  scenario without its own sprite tables gets a copy of the current game's first. **Save SpriteLib** (Guardar SpriteLib)
-  is only for other pending changes.
-- Check it: reopen the model list, then look at the unit on the map and in combat in the game.
+- Saving writes `<scenario>\ui\art\3D\Custom\<Sprite>.nif` and its textures next to it as `<Sprite>_<n>.tga` (`.png` and
+  `.jpg` are converted), and points the unit's sprite there. A scenario without its own sprite tables gets a copy of the
+  current game's first. **Save SpriteLib** (Guardar SpriteLib) is only for other pending changes. While an import
+  preview is not saved, texture editing is blocked.
+- Official models keep their textures inside the `.nif`: a loose `.tga` next to them changes nothing. To retexture one,
+  use **Edit texture** and save.
+- Made the model in **NifSkope**? Keep the file at version 10.2.0.0 (10.1.0.0 also works), give textures a bare file name
+  (`body.tga`, not `C:\...\body.tga`, or the unit shows pink) and put the image next to the `.nif`. Files from newer games
+  (e.g. Civilization IV, 20.0.0.4) don't load in Making History: import them here instead, onto a game model.
+- When you convert the scenario to Gold, the model files and textures go with it.
+- Check it: reopen the model list, then look at the unit on the map and in combat in the game. A pink or plain-coloured
+  unit means the game did not find its texture.
 
 ### Validate before playing
 - **Scenario editor › Validate**: the **Validation** (Validación) window lists errors (the game will probably not load the scenario, or

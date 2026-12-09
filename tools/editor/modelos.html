@@ -84,17 +84,17 @@
       <div class="row" style="margin-top:6px"><button class="btn small" id="txDown" disabled>Exportar PNG</button>
         <button class="btn small" id="txDownTga" disabled>Exportar TGA</button>
         <label class="btn small">Importar textura (reemplaza la elegida)… <input type="file" id="txFile" accept="image/*,.tga" hidden></label></div>
-      <div class="muted">Para cambiar una textura: 1) elige la textura arriba, 2) expórtala y edítala en tu programa de imágenes (mismo tamaño), 3) «Importar textura» con tu archivo PNG o TGA: se ve en el modelo, 4) «Guardar en el escenario y vincular» para usarla en el juego.</div>
+      <div class="muted">Para cambiar una textura: 1) elige la textura arriba, 2) expórtala y edítala en tu programa de imágenes (mismo tamaño), 3) «Importar textura» con tu archivo PNG o TGA: se ve en el modelo, 4) «Guardar en el escenario y vincular» para usarla en el juego: se guarda como .tga junto al .nif, como en los mods.</div>
       <div class="muted">La insignia (<i>*-Decal.tga</i>) la pone el juego según el país: no hace falta cambiarla.</div>
       <div class="row"><button class="btn primary" id="txSave" disabled>Guardar en el escenario y vincular</button></div>
     </div>
     <div class="sec">
       <h3>Importar modelo (malla y huesos)</h3>
-      <div class="muted">.glb / .gltf / .obj / .nif / .blend (necesita Blender instalado), o .zip con .obj + .mtl + texturas. El modelo elegido es la plantilla: se conservan sus nodos (Turret, AnimNull…), animaciones (.kf) y las formas de la lista «Conservar».
+      <div class="muted">.glb / .gltf / .fbx (binario) / .obj / .nif / .blend (necesita Blender instalado), o .zip con el modelo y sus texturas. El modelo elegido es la plantilla: se conservan sus nodos (Turret, AnimNull…), animaciones (.kf) y las formas de la lista «Conservar».
         Las mallas con el nombre de un nodo de la plantilla (o hijas de él en el glTF) van bajo ese nodo; las de piel se atan a los huesos del mismo nombre.</div>
-      <div class="row"><input type="file" id="imFile" multiple accept=".glb,.gltf,.obj,.zip,.nif,.blend,.mtl,.bin,.png,.jpg,.jpeg,.tga,.bmp"></div>
-      <div class="muted">Con .obj o .gltf elige a la vez (Ctrl+clic) el modelo y sus archivos: .mtl, .bin y las texturas. Si no, se importa sin texturas.</div>
-      <div class="row">Ejes del .nif <select id="imAxes"><option value="mh">como Making History (Y arriba)</option><option value="zup_y">Z arriba, frente +Y (Blender)</option></select></div>
+      <div class="row"><input type="file" id="imFile" multiple accept=".glb,.gltf,.fbx,.obj,.zip,.nif,.blend,.mtl,.bin,.png,.jpg,.jpeg,.tga,.bmp,.dds,.webp"></div>
+      <div class="muted">Con .obj, .gltf, .fbx o .nif elige a la vez (Ctrl+clic) el modelo y sus archivos: .mtl, .bin y las texturas (.png, .tga, .dds…). Si no, se importa sin esas texturas.</div>
+      <div class="row">Ejes (.nif / .fbx) <select id="imAxes"><option value="mh">como Making History (Y arriba)</option><option value="zup_y">Z arriba, frente +Y (Blender)</option></select></div>
       <div class="row">Conservar <input type="text" id="imKeep" value="NationLogo, Frame, Wake, Shadow" style="flex:1"></div>
       <label class="row"><input type="checkbox" id="imFit" checked> Mismo tamaño que el modelo de la plantilla</label>
       <div class="row">Nodo por defecto <input type="text" id="imParent" placeholder="Hull / Parts" style="width:120px"></div>
@@ -102,7 +102,7 @@
     </div>
     <div class="sec">
       <h3>Vínculo con la unidad</h3>
-      <div class="muted">Al guardar, el .nif va a <i>&lt;escenario&gt;/ui/art/3D/Custom/&lt;Sprite&gt;.nif</i> (con su .kf) y el Sprite apunta ahí. El juego busca esa ruta primero en el escenario.
+      <div class="muted">Al guardar, el .nif va a <i>&lt;escenario&gt;/ui/art/3D/Custom/&lt;Sprite&gt;.nif</i> (con su .kf y sus texturas .tga al lado) y el Sprite apunta ahí. El juego busca esa ruta primero en el escenario.
         «Guardar en el escenario y vincular» ya guarda también el SpriteLib; este botón solo hace falta si quedó algún cambio pendiente:</div>
       <div class="row"><button class="btn primary" id="lnSave" disabled>Guardar SpriteLib</button></div>
     </div>
@@ -120,7 +120,11 @@ const readFile = f => new Promise((ok, ko) => { const r = new FileReader(); r.on
 const recall = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const download = (url, name) => { const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
-const M = { rows: [], cur: null, info: null, tex: null, texImg: null, imData: null };
+const M = { rows: [], cur: null, info: null, tex: null, texImg: null, imData: null, pending: null };
+// an unsaved preview (import or texture) is lost if the other one starts from the model on disk
+const PENDING = { import: 'Guarda primero el modelo importado («Guardar en el escenario y vincular» de «Importar modelo») o vuelve a elegir el modelo en la lista para descartarlo.',
+  texture: 'Guarda primero la textura nueva («Guardar en el escenario y vincular» de «Editar textura») o vuelve a elegir el modelo en la lista para descartarla.' };
+const blocked = mine => M.pending && M.pending !== mine ? (msg(PENDING[M.pending], true), true) : false;
 window.M = M;
 </script>
 <script type="module">
@@ -176,7 +180,7 @@ $('#vReset').onclick = frame;
 <script>
 async function loadList() {
   M.request = (M.request || 0) + 1;
-  M.cur = null; M.info = null; M.tex = null; M.texImg = null;
+  M.cur = null; M.info = null; M.tex = null; M.texImg = null; M.pending = null;
   ['#exGlb', '#exObj', '#imPrev', '#imSave', '#txSave', '#txDown', '#txDownTga'].forEach(s => $(s).disabled = true);
   const request = M.request;
   store('mdl-scen', $('#scen').value);
@@ -199,7 +203,7 @@ function renderList() {
 }
 async function open(row) {
   const request = M.request = (M.request || 0) + 1;
-  M.cur = row; M.tex = null; M.texImg = null; renderList(); msg('');
+  M.cur = row; M.tex = null; M.texImg = null; M.pending = null; renderList(); msg('');
   ['#exGlb', '#exObj', '#imPrev', '#imSave', '#txSave', '#txDown', '#txDownTga'].forEach(s => $(s).disabled = true);
   if (row.model === 'missing') return msg(`Falta el .nif: ${row.nif}`, true);
   try {
@@ -233,11 +237,12 @@ $('#txFile').onchange = async e => {
   const request = M.request;
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   if (M.tex === null) return msg('Elige primero la textura que quieres cambiar.', true);
+  if (blocked('texture')) return;
   M.texImg = await readFile(f);
   if (request !== M.request) return;
   try { const r = await api('/api/scen/model_texture', { name: $('#scen').value, path: M.cur.nif, block: M.tex, png: M.texImg }); if (request !== M.request) return; await window.showGlbB64(r.glb);
     if (request !== M.request) return;
-    $('#txSave').disabled = false; msg([...(r.notes || []), 'Vista previa con la textura nueva. «Guardar en el escenario y vincular» para usarla en el juego.'].join('\n')); }
+    $('#txSave').disabled = false; M.pending = 'texture'; msg([...(r.notes || []), 'Vista previa con la textura nueva. «Guardar en el escenario y vincular» para usarla en el juego.'].join('\n')); }
   catch (er) { msg(er.message, true); }
 };
 async function saved(r) {
@@ -246,14 +251,15 @@ async function saved(r) {
   msg(r.notes.join('\n')); $('#lnSave').disabled = !r.dirty.some(x => x.startsWith('SpriteLib'));   // after open(), which clears the message
 }
 $('#txSave').onclick = async () => {
+  if (blocked('texture')) return;
   if (!confirm(`¿Guardar el modelo con la textura nueva en el escenario «${$('#scen').value}» y vincularlo a «${M.cur.name}»?`)) return;
   try { saved(await api('/api/scen/model_texture', { name: $('#scen').value, path: M.cur.nif, block: M.tex, png: M.texImg, sprite_id: M.cur.id })); } catch (e) { msg(e.message, true); }
 };
 $('#imFile').onchange = async e => {
   // the model plus its side files (.mtl, .bin, textures) chosen together
   const fs = [...e.target.files], ext = f => f.name.split('.').pop().toLowerCase();
-  const main = fs.find(f => ['glb', 'gltf', 'obj', 'zip', 'nif', 'blend'].includes(ext(f)));
-  if (!main) { M.imData = null; return fs.length && msg('Elige también el archivo del modelo (.glb, .gltf, .obj, .zip, .nif o .blend).', true); }
+  const main = fs.find(f => ['glb', 'gltf', 'fbx', 'obj', 'zip', 'nif', 'blend'].includes(ext(f)));
+  if (!main) { M.imData = null; return fs.length && msg('Elige también el archivo del modelo (.glb, .gltf, .fbx, .obj, .zip, .nif o .blend).', true); }
   const extra = {};
   for (const f of fs) if (f !== main) extra[f.name] = await readFile(f);
   M.imData = { b64: await readFile(main), ext: ext(main), extra };
@@ -263,13 +269,16 @@ const imBody = extra => ({ name: $('#scen').value, template: M.cur.nif, file: M.
 $('#imPrev').onclick = async () => {
   const request = M.request;
   if (!M.imData) return msg('Elige un archivo para importar.', true);
+  if (blocked('import')) return;
   try { const r = await api('/api/scen/model_import', imBody({})); if (request !== M.request) return; await window.showGlbB64(r.glb);
     if (request !== M.request) return;
+    M.pending = 'import';
     msg(`Vista previa: ${r.result.added} malla(s) nuevas, ${r.result.removed} quitadas, escala ${r.result.scale.toFixed(4)}.\n` + r.result.placed.join('\n')); }
   catch (e) { msg(e.message, true); }
 };
 $('#imSave').onclick = async () => {
   if (!M.imData) return msg('Elige un archivo para importar.', true);
+  if (blocked('import')) return;
   if (!confirm(`¿Guardar el modelo importado en el escenario «${$('#scen').value}» y vincularlo a «${M.cur.name}»?`)) return;
   try { saved(await api('/api/scen/model_import', imBody({ sprite_id: M.cur.id }))); } catch (e) { msg(e.message, true); }
 };
