@@ -458,7 +458,7 @@ def read_glb(data, files=None):
         return doc, base64.b64decode(uri.split(',', 1)[1])
     b = _side_file(files, uri)
     if b is None:
-        raise ValueError('el .gltf usa un .bin aparte (%s): elígelo junto al .gltf, o exporta como .glb (binario)' % uri)
+        raise N.UserError('el .gltf usa un .bin aparte (%s): elígelo junto al .gltf, o exporta como .glb (binario)' % uri)
     return doc, b
 
 
@@ -1106,7 +1106,7 @@ def load_fbx_meshes(data, files=None, axes='mh'):
                         'uv': uv[sel] * [1, -1] + [0, 1] if uv is not None else np.zeros((len(sel), 2)),
                         'tris': inv.reshape(-1, 3).astype(np.uint32), 'image': image(mats[mt] if mt < len(mats) else None), 'skin': None})
     if not out:
-        raise ValueError('el .fbx no tiene mallas')
+        raise N.UserError('el .fbx no tiene mallas')
     return out
 
 

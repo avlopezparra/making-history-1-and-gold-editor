@@ -1,4 +1,4 @@
-# MHEditor user guide (Making History 1 & Gold Editor 4.3)
+# MHEditor user guide (Making History 1 & Gold Editor 4.4)
 
 How to use the editor to make and change scenarios, maps (regionpacks), images and 3D unit models for
 **Making History: The Calm and The Storm (MH1)** and **Making History Gold**. Written for players and modders.
@@ -29,7 +29,7 @@ How to use the editor to make and change scenarios, maps (regionpacks), images a
 
 ### Download and first start
 1. Open the [Releases page](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/) and download
-   **MHEditor.&lt;version&gt;.zip** (for example `MHEditor.4.3.zip`).
+   **MHEditor.&lt;version&gt;.zip** (for example `MHEditor.4.4.zip`).
 2. Unzip it into a normal folder (not inside the game folder).
 3. Run `MHEditor\MHEditor.exe`. Loading the map takes a few seconds; then the **Map (regions)** editor appears.
 
@@ -75,7 +75,7 @@ If a game is not found, its entry in the **Game** (Juego) selector shows «(not 
 | Regionpacks (maps) | `<game>\Modern Europe\system\DisplayLibraries\Maps\<regionpack>\` |
 | Flags and roundels you import | `<scenario>\ui\art\2D\countries\<nation>\` |
 | 3D models you save | `<scenario>\ui\art\3D\Custom\` |
-| Editor data: map projects (`editor_proyecto…`), conversion reports (`backup\conversiones\`), game logs (`logs\`), `MHEditor.log` | the editor data folder: next to `MHEditor.exe` if those folders are already there, otherwise `Documents\MHEditor`. Menu **Help › Data folder** (Ayuda › Carpeta de datos) opens it |
+| Editor data: map projects (`editor_proyecto…`), conversion reports (`backup\conversiones\`), game logs (`logs\`), `MHEditor.log` (a test server started with `--escenarios` writes it in that folder) | the editor data folder: next to `MHEditor.exe` if those folders are already there, otherwise `Documents\MHEditor`. Menu **Help › Data folder** (Ayuda › Carpeta de datos) opens it |
 
 ### How saving works (read this first)
 | You changed | Press | What is written |
@@ -232,6 +232,10 @@ How it works:
   ScenarioDefaults, Save asks: **Replace the defaults** (Sustituir los defaults: changes the shared files, so every
   scenario listed changes too) or **Save as a new scenario** (Guardar como escenario nuevo: a mod copy with its own
   copy of that data; the original stays untouched).
+- Changes the editor makes on its own never write the shared ScenarioDefaults files: splitting, adding, removing or
+  renaming a region, renaming a country, and adapting to a regionpack (**Adapt**, Adecuar) leave the lists and references
+  inside those files as they are, and the report shows «AVISO: … archivos compartidos de ScenarioDefaults …». To change
+  them too, **Save as a new scenario** and repeat the change in the copy.
 
 ### Images
 Menu **Editors › Images**. Pick the **Scenario**, then a tab: **Title and buttons** (Título y botones: layers of images,
@@ -280,8 +284,11 @@ checks once a day).
     the new name. X is not touched. If X has unsaved changes, the editor asks to save or discard them first. This is the
     way to make a variant of a scenario.
   - «empty (no nations)» (vacío (sin naciones)): then also choose its **Regionpack**. You add nations and give them
-    regions afterwards.
-- In the map editor, **+ New** next to **Scenario** creates an empty scenario on the current regionpack.
+    regions afterwards. The list also has regionpacks that so far exist only in the map editor's project, marked
+    «(sin instalar en el juego)»: you can create the scenario on one, but the game does not load it until you press
+    **Install** in the map editor; the editor warns you about this when it creates the scenario.
+- In the map editor, **+ New** next to **Scenario** creates an empty scenario on the current regionpack (the same
+  warning applies if that regionpack is not installed yet).
 - Change the display name, dates and description in **Global Data**.
 
 ### Nations, owners, cities and resources
@@ -305,7 +312,13 @@ checks once a day).
   (Cultura) and **Agriculture** (Agricultura). Change them, **Apply**, then **Save scenario**.
 - For many regions: **Map** › **Layer** = **Region type (terrain)** (Tipo de región (terreno)) or **Ethnicity (culture)**
   (Etnia (cultura)), pick the value, tick **click edits** and click regions.
-- The **Infrastructure** tab is not per region: it holds the game's infrastructure levels (their costs).
+- The **Infrastructure** tab is not per region: it holds the game's transportation, fortification and agriculture levels.
+  **Niveles…** (Levels…) adds, removes and edits them (numbered from 0), with **Copiar de…** (Copy from…) another
+  scenario's levels (for example the 11 of The Modern World Reloaded). If the levels come from the shared ScenarioDefaults
+  file, the first save copies that file into the scenario; the original is not touched. A region at a level that does not
+  exist stops the game from loading: **Validate** reports it.
+- **Turn length (weeks)** (Duración del turno (semanas)) in the scenario sheet: 1 is the original game (7 days per turn),
+  2 was tested. Random events still roll once per turn, and «turn N» events fall later in the calendar.
 
 ### Wars and alliances at the start
 - **Wars** tab › **＋ New war**: one war per **Attacker** (Atacante) and **Defender** (Defensor) pair. If either country
@@ -316,6 +329,10 @@ checks once a day).
 - **Map** › **Layer** = **Alliances** or **Wars** shows them on the map. A war that should start later is an event:
   see [Events](#events).
 - Run **Validate**: an alliance member with no land makes every war of that alliance fail.
+- Removing many rows: in **Wars**, **Trade**, **Aid**, **Military access**, **Alliances** and **Diplomacy**, tick the rows
+  (or **Seleccionar filtrado** (Select filtered), or **de/hacia país…** (from/to country…) for every row of one country)
+  and press **Borrar N** (Delete N). Until **Save scenario**, **Revert** undoes it. Removing an alliance keeps its wars
+  between the two countries.
 
 ### Units and research
 - **Armies**, **Air Forces**, **Fleets** tabs › **＋ New**. For many countries at once: **⚔ Bulk units…** › choose the
@@ -345,6 +362,18 @@ checks once a day).
   **Save change** (Guardar cambio). **also the other way round** (también al revés) adds the mirror rule. Many high values
   chain small wars into world wars.
 - AI personality (aggressiveness, posture): the nation's sheet and the **Players / AI** tab.
+- **Players / AI** tab › **IA global…** (Global AI…): rules for every nation of the scenario (points to accept peace, the
+  relation change on making peace for each stance, the minimum score to propose an alliance), each with a reset to the
+  game's value, and the AI lists by stance (read-only). Small changes, then test: bad numbers can stop the AI from ever
+  accepting peace. Validate warns when a nation's starting AI lists do not match its stance.
+- **Bloque ideológico…** (Ideology bloc…): AI goals for a group of countries. Each member gets the goal «form an
+  alliance» with the others (the same one the game's own scenarios use), so its AI proposes defence pacts to them.
+  Whether the others accept is up to their AI: in tests (The Politics of Appeasement, bloc Yugoslavia, Romania and
+  Bulgaria, MH1 and Gold), sometimes two members allied and sometimes none within a few turns. If you create it again
+  with more members, they are added to the goal each one already had (no duplicate). If you pick rivals, it also adds «help in a war» for the other members
+  against them, but in tests (Hungary attacking Romania, 22 turns) no member declared war on it. For a sure result create
+  the alliance in the «Alliances» tab or use events: «Declarar la guerra» with the condition «Un país está en guerra con
+  la alianza de otro», or the forced alliance.
 
 ### Events
 1. **Events** tab: every event in plain words; click one to see its conditions, effects and choices.
@@ -367,6 +396,56 @@ checks once a day).
 6. Run **Validate**. If it lists actions without `strPlayer`, press **Set strPlayer on all actions** (Poner strPlayer en
    todas las acciones): without it the game cannot tell who acts and **the turn gets stuck**. Older scenarios usually need
    this once. Events sent to several countries and with no clear actor stay flagged: set **Who** by hand.
+
+More event options:
+- **Choices.** In the creator, **Quitar** (Remove) deletes a choice (one always stays) and **＋ Otro efecto** (＋ Another
+  effect) gives one choice several effects. On an existing event's sheet, **Quitar elección** (Remove choice) and
+  **＋ Elección** (＋ Choice) do the same. The AI's default moves to a remaining choice, and the editor warns about events
+  that still name a removed choice.
+- **Repetir** (Repeat): **Una vez** (once, until answered), **Cada turno** (a window every turn), **Cada N turnos**
+  (every N turns) or **Silencioso cada turno** (silent every turn: no window, the effect applies every turn while the
+  conditions hold). Repeating events are named `…_Repeat`; Validate warns if a repeating event declares war, moves
+  regions or frees a country.
+- **La suerte decide** (Luck decides), the choice **Tipo** (Type): each row becomes an outcome with a probability; the
+  probabilities must add up to 100 and only one outcome happens. The game has no per-choice AI weights (30/30/40), so
+  this is how you get random results. The AI picks that choice at 100 %.
+- **Después de…** (After…) condition, in **＋ Añadir al evento** (Add to the event): the event fires only after a country
+  answered another decision (with a given choice, or any). Only windows leave a record: a silent event cannot start a
+  chain. For «N turns later», add a turn condition too.
+- **Paz (ofrecer o forzar)** (Peace, offer or force), optionally ceding conquered regions. It only happens while the two
+  countries are at war; the editor adds that check, and the game's own separate/alliance peace rule.
+- **Pedir la paz en todas sus guerras** (Ask for peace in all its wars) offers peace in each of the country's wars (with
+  no alliance, to each enemy; in an alliance, a separate peace in each war), and each enemy may refuse. When a peace is
+  signed or an alliance changes, the game rebuilds that alliance's wars and the other pending offers fail: to end them all,
+  set **Repetir: Cada turno** (Repeat: Every turn) and the condition **Un país está en alguna guerra** (A country is in
+  some war) with the event's country.
+- **Units** can appear in several regions at once (Ctrl/Shift + click); **Amount** is per region.
+- **Aggression** goes from 0 to 30 (the game's range). Expansionist changes the AI's diplomacy lists, not whom it
+  attacks: for a sure attack add the AI goal «Conquer country» or a «Declare war» effect.
+- **Resources** default to 1000, and the line under the field shows the receiver's starting stock (a large country
+  spends hundreds per turn). A donor no longer loses resources: the game cannot check its stock.
+- **Investigación (puntos o completar)** (Research, points or complete): **Completar** finishes the project (a game debug
+  action; Validate warns).
+- **Ofrecer alianza (el otro decide)** (Offer an alliance) is a proposal the other country may refuse. Tick **Alianza
+  forzada (experimental: el otro no decide)** (Forced alliance) to ally them with no answer. It uses a game debug action
+  (Validate warns); in our tests the alliance held 21 turns on MH1 and on Gold. If the **Propone** (proposing) country is
+  already in an alliance, nothing happens.
+- **Crear o liberar un país** (Create or free a country): by default the grantor is whoever holds the new country's
+  historic capital. The game always allies the freed country with its grantor and gives it the grantor's ideology.
+- Template **Independencia en el turno N** (Independence on turn N): from that turn, whoever holds the historic capital
+  frees the country. **sin alianza** (no alliance) cancels the alliance in the next turns, only if the grantor had no
+  other allies; the AI may ally again. On Gold, **nadie** (nobody) creates the country with no grantor.
+- Template **Al borde de la derrota** (Near defeat): a copy of the game's USSR crisis window for any country. On a
+  nation's sheet, **Crisis al perder la patria** (Crisis on losing the homeland) adds it to the game's own lost-homeland
+  crisis (ask for peace or fight on). Countries in the game's shared list cannot be removed there. Once its conditions
+  hold, the near-defeat window has a 25 % chance each turn, as in the original. The crisis opens when the country loses
+  control of its whole homeland in a war and still holds another region, such as a colony; handing regions over does not
+  count. If the game's list names a country your scenario lacks (The Politics of Appeasement has no «Spain»), the game
+  ignores the whole list: the sheet then shows the box unticked, and ticking it puts the nation on a list that works.
+
+What the game cannot do (no editor option can change it): choices with their own AI weights; liberating a country without
+the alliance and the ideology copy; changing a region's culture during the game; creating a country with no grantor on
+MH1; AI rules tied to an ideology.
 
 ### Your first map change
 Shape changes belong to the regionpack, and every scenario on that regionpack shares them. Official scenarios, and
@@ -424,7 +503,8 @@ a save that adds or deletes regions also rewrites every scenario in the game fol
   question first: merge only on your own copy). Then **Install**.
 - **Delete region…** (Eliminar región…), in Edit shape mode: choose where its area goes (neighbour, sea, shared between
   neighbours, or a gap), **Delete**. It happens when you **Save**; then **Install**, as for a new region.
-- **Rename region…**: renames it in the regionpack and in the scenarios that use it.
+- **Rename region…**: renames it in the regionpack and in the scenarios that use it. On a region that had no own text ID
+  (sidName), the editor first fixes the game's default one, so its visible name survives the rename.
 
 ### Import GeoJSON and OpenStreetMap
 - Quick: **Edit shape** › **Import GeoJSON**: each outline becomes a new region; the editor asks name, country, type and population.
@@ -496,7 +576,8 @@ What to test after converting:
    and after it any lines starting with **PROBLEM (the game may not load it)** (PROBLEMA (el juego puede no cargarlo)), then warnings and the report file. A good conversion has
    N of N and no PROBLEM line.
 2. In the target game: **Validate** shows 0 errors, and the map editor shows **✓ matches the map**.
-3. Custom flags and portraits: if you chose not to copy images, the game uses its own.
+3. Custom flags and portraits: if you chose not to copy images, the ones the scenario's own `ui` tables point to are still
+   copied, and the check warns about table entries whose image is missing.
 4. Load it in the game with the [game log](#read-the-game-log) recording and play a few turns.
 
 ### Import from other games
@@ -540,8 +621,10 @@ Open **Editors › 3D models** and pick the **Scenario**.
   2. **.nif axes** (Ejes del .nif), **Keep**, **Same size as the template model** (Mismo tamaño que el modelo de la
      plantilla), **Default node** (Nodo por defecto) if needed.
   3. **Preview**, then **Save to scenario and link**.
-- Saving writes `<scenario>\ui\art\3D\Custom\<Sprite>.nif` and its textures next to it as `<Sprite>_<n>.tga` (`.png` and
-  `.jpg` are converted), and points the unit's sprite there. A scenario without its own sprite tables gets a copy of the
+- Saving writes `<scenario>\ui\art\3D\Custom\<name>.nif` and its textures next to it as `<name>_<n>.tga` (`.png` and
+  `.jpg` are converted), and points the unit's sprite there. `<name>` is the Sprite's name in plain ASCII: accents dropped,
+  punctuation turned into `_` (and spaces too in texture names), at most 64 characters, with `_2`, `_3`… if another unit's
+  model already uses it. The sprite's file name in the SpriteLib shows the exact name. A scenario without its own sprite tables gets a copy of the
   current game's first. **Save SpriteLib** (Guardar SpriteLib) is only for other pending changes. While an import
   preview is not saved, texture editing is blocked.
 - Official models keep their textures inside the `.nif`: a loose `.tga` next to them changes nothing. To retexture one,
@@ -591,10 +674,46 @@ The logs stay in the data folder, `logs\juego_<date>.log`.
   **Save as a new scenario**, which keeps that data inside the scenario folder.
 - Anthems added with **♪ Anthems…** are global game files, not part of the scenario folder. To ship them, add the
   files **Install** wrote: `Modern Europe\system\UI\sounds\anthem_<country>.wav` and `Modern Europe\system\UI\SoundPack.xml`.
-  Your `SoundPack.xml` replaces the player's, including any anthems they added themselves.
+  Your `SoundPack.xml` replaces the player's, including any anthems they added themselves. `<country>` is the country
+  name in lower case with accents dropped and symbols other than spaces, `_` and `-` removed («España» → `espana`); the
+  track in `SoundPack.xml` is `Anthem<name without spaces or symbols>`. A name with non-Latin or accented letters, or
+  one whose file or track another country already uses (e.g. «Congo» and «CONGO»), gets an extra `_<6-character code>`
+  (`anthem_espana_f13d24.wav`), so each country keeps its own file.
 - MH1 and Gold need separate packages: [convert](#convert-a-scenario-between-mh1-and-gold) the scenario (and port the
   regionpack) for the other game, and test each one in its game.
 - Run **Validate** in both editors first, and say in the description which game it is for.
+
+### AI chat commands (talk with the CPU nations)
+The AI chat is a separate program (the **CPU AI LLM chat mod**; from the source, `SP Chat.bat` and `AI Player.bat`
+in the repository root, which run `tools\sp_chat.py` and `tools\ai_player.py`; before the first single-player use, run
+`python tools\sp_chat_mod.py install` once to show the chat bar): an LLM
+answers in the game's diplomatic chat as the leaders of the CPU nations. It uses the provider and key of the editors' AI
+chat. Name a country in the general chat and its leader answers; `/chat @France @Italy` opens a chat with those nations
+(several words: `United_Kingdom`). Lines that start with `/` are commands: they run on your computer, without the LLM.
+- **/help** (or **/ayuda**) lists every command, over several chat lines.
+- A command that fails answers «Error: …» and the other commands of the same message still run; a bare or incomplete
+  command answers with its usage, «Uso: …».
+- Main commands: `/order <country> <order>` (that country obeys), `/yesman on|off` (the CPU nations accept whatever you
+  ask), `/relations improve|reset <country> <country>`, `/relations set <country> <country> <0-1000>`,
+  `/advisor military|economy|diplomacy [question]`, `/summit @country @country ...`, `/editor <phrase>` (only with
+  `/yesman on`), `/merge <country that joins> <country it joins>`, and the CPU nation's own moves (`/declare war`,
+  `/peace`, `/alliance join|leave`, `/trade`, `/troops move`, `/proposals`, `/accept`, `/reject`...).
+- Host tools (SP Chat only: in a single-player game, or for the host of a multiplayer game hosted with SP Chat):
+  `/surrender <country> <victor> [region, ...]`, `/alliance force <country> <country>` and
+  `/independence <country> <new nation of the scenario> [region, ...]`. `/independence` needs `/yesman on` and
+  `event_actions: true` in `%USERPROFILE%\.mheditor\sp_chat.json`.
+
+**Multiplayer.** Two ways:
+- The host runs `SP Chat.bat` (SP Chat works when you host; it does not join other people's games): every player can
+  talk and negotiate with the CPU nations, but `/order`, `/yesman`,
+  `/relations`, `/ideology`, `/editor`, `/merge`, `/independence`, `/surrender` and `/alliance force` obey only the host,
+  and the host's `/yesman` favours only the host.
+- `AI Player.bat`: an LLM joins a hosted game as one nation (with a second license key of your own; settings in
+  `%USERPROFILE%\.mheditor\ai_player.json`). Its commands are not tied to the host: they are gated by alliance. Only its
+  allies can turn `/yesman` on. Until an ally does, `/parlanchin`, `/merge` of its nation and its other game-changing
+  commands obey only its allies; with `/yesman` on, any player can give them. `/surrender`, `/independence` and
+  `/alliance force` are refused (they move other nations, so they exist only in SP Chat). `/summit` needs two nations and opens a group chat
+  with them.
 
 ---
 

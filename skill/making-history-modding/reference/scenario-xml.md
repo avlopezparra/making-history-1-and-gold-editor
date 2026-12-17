@@ -14,6 +14,8 @@
 - `treaties.xml`: Treaty / TreatyAgreement + MilAccessTerm (military access).
 - `country<X>.xml`: MECountry (government, capital, eCountryType, bSurrendered, nTransportCredits, CultureSet) containing
   `Region` (strOwner, strController, terrain, culture, population, infrastructure, fortification, agriculture)
+  (a Region with no `sidName` shows the string `SID.Game.Region.Name.<strName, each word capitalised, then letters/digits only>`,
+  e.g. Gulf of St. Lawrence -> `GulfOfStLawrence`; before renaming its strName set that ID as `sidName`, as the editor's rename does)
   > `City` (vecPosition, strPortForRegion, strInitialWorkOrder, Factory nIPUs/nTechLevel) and `Producer` (resource, output);
   Army / AirForce / Fleet (strRegion, vecPosition, UnitSummary strName/nNumber).
   **Every Region block lives in its owner's country file** — changing owner = moving the block (with cities/producers).

@@ -19,13 +19,31 @@ SAVES_ROOT = os.path.join(os.environ.get('PROGRAMDATA', r'C:\ProgramData'), 'Muz
 HEADER_SIZE = 0xA28
 _TEXTS = (('nombre', 0x18), ('perfil', 0x218), ('paquete', 0x418), ('escenario', 0x618), ('guardada', 0x818))
 
-_OBJ = re.compile(rb'(?=([\x02\x06])\x00\x00\x00(..)\x00\x00(....)([\x01-\xff])\x00\x00\x00(.)\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff)', re.S)
+# marker: 2 for static objects plus one per-save value for the live ones (6 usually; 4 or 7 seen in some saves)
+_OBJ = re.compile(rb'(?=([\x01-\x0f])\x00\x00\x00(..)\x00\x00(....)([\x01-\xff])\x00\x00\x00(.)\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff)', re.S)
 _PROP = re.compile(rb'(.)\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff', re.S)
 
 
+def saves_roots(key=None):
+    """Save folders of the game: MH1 uses ProgramData; Gold writes inside its install (older Gold: ProgramData)."""
+    import gamepaths
+    key = key or gamepaths.CURRENT[0]
+    if key != 'gold':
+        return [SAVES_ROOT]
+    return [os.path.join(gamepaths.path('gold'), 'Output Files', 'Saves'),
+            os.path.join(os.environ.get('PROGRAMDATA', r'C:\ProgramData'), 'Muzzy Lane Software', 'Making History Gold', 'Output Files', 'Saves')]
+
+
 def list_saves(root=None):
-    """Saves of all players: [{player, file, path, size, date, scenario, turn}]."""
-    root = root or SAVES_ROOT
+    """Saves of all players: [{player, file, path, size, date, scenario, turn}] (root: default, the current game's folders)."""
+    out = []
+    for r in ([root] if root else saves_roots()):
+        out += _list_saves(r)
+    out.sort(key=lambda x: -x['mtime'])
+    return out
+
+
+def _list_saves(root):
     out = []
     if not os.path.isdir(root):
         return out
@@ -42,7 +60,6 @@ def list_saves(root=None):
             except (OSError, ValueError):
                 item['error'] = 'no se pudo leer la cabecera'
             out.append(item)
-    out.sort(key=lambda x: -x['mtime'])
     return out
 
 
@@ -65,7 +82,10 @@ def read_header(path):
 def read_body(path):
     with open(path, 'rb') as f:
         f.seek(HEADER_SIZE)
-        return zlib.decompress(f.read())
+        try:
+            return zlib.decompress(f.read())
+        except zlib.error as e:
+            raise ValueError('la partida está dañada o incompleta (%s)' % e) from e
 
 
 class SaveData:
@@ -81,6 +101,8 @@ class SaveData:
             t = struct.unpack('<H', m.group(2))[0]
             self._objs.append((m.start(), t, m.group(4)[0]))
         self._decode(set(cities), templates or {}, set(regions))
+        if not self.regions and not self.cities:
+            raise ValueError('no se reconoce ningún objeto de la partida')
 
     # ------------------------------------------------------------ bajo nivel
     def props(self, off, n):
@@ -235,19 +257,26 @@ def _scenario_facts(s):
     """What is needed from the scenario to recognize the save."""
     from scenario_core import prop
     cities = [prop(c, 'strName') for c in s.all('City')]
+    regions = [prop(r, 'strName') for r in s.regions()]
+    return cities, _templates(s), regions
+
+
+def _templates(s):
+    """{template: eType} of the scenario, or of the game's ScenarioDefaults when the scenario has none."""
+    from scenario_core import prop
     templates = {prop(t, 'strName'): prop(t, 'eType') or '' for t in s.all('UnitTemplate')}
     if not templates:     # templates in the game's ScenarioDefaults (test copies without that folder)
         import glob
+        import gamepaths
         import scenario_core as sc
-        for f in glob.glob(os.path.join(sc.GAME, 'Modern Europe', 'system', 'scenarios', 'ScenarioDefaults', '*.xml')):
+        for f in glob.glob(os.path.join(gamepaths.defaults_dir(), '*.xml')):
             try:
                 for t in sc.parse(f).getroot().iter('object'):
                     if t.get('type') == 'UnitTemplate':
                         templates.setdefault(prop(t, 'strName'), prop(t, 'eType') or '')
             except Exception:
                 pass
-    regions = [prop(r, 'strName') for r in s.regions()]
-    return cities, templates, regions
+    return templates
 
 
 def _pack_names(s):
@@ -333,7 +362,7 @@ def plan(s, save, opts=None):
         if str(c['ipus']) != (old or ''):
             out['cities'].append({'city': c['name'], 'from': old, 'to': c['ipus']})
     out['forces_old'] = sum(len(s.all(t)) for t in ('Army', 'AirForce', 'Fleet'))
-    templates = {P(t, 'strName') for t in s.all('UnitTemplate')}
+    templates = set(_templates(s))
     regions = {P(r, 'strName') for r in s.regions()}
     alias = opts.get('alias') or {}
     for f in save.forces:
@@ -385,7 +414,10 @@ def apply(s, save, pl, owners=True, ipus=True, forces=True):
             st.set_prop(fac, 'nIPUs', str(c['to']))
         if pl['cities']:
             notes.append('%d ciudad(es) con IPUs de la partida' % len(pl['cities']))
-    if forces:
+    if forces and not pl['forces_new'] and pl['forces_old']:
+        # no force decoded from the save: keep the scenario's instead of wiping them all
+        notes.append('aviso: no se reconoció ninguna fuerza en la partida; se dejan las %d del escenario' % pl['forces_old'])
+    elif forces:
         # the scenario's forces are removed and the save's are put in (with their position)
         old = [g for t in ('Army', 'AirForce', 'Fleet') for g in s.all(t)]
         for g in old:
@@ -437,17 +469,14 @@ def create_scenario(scen_root, base, save_path, new_name, owners=True, ipus=True
     is adapted to the regionpack (like «Adecuar»), so the game loads it."""
     import scenario_core as sc
     import scenario_layers
-    new_name = (new_name or '').strip()
-    if not new_name or re.search(r'[\\/:*?"<>|]', new_name):
-        raise ValueError('nombre de carpeta no válido')
+    import scenario_new
     src = os.path.join(scen_root, base)
-    dst = os.path.join(scen_root, new_name)
     if not os.path.isdir(src):
         raise ValueError('no existe el escenario %s' % base)
-    if os.path.exists(dst):
-        raise ValueError('ya existe la carpeta «%s»' % new_name)
-    shutil.copytree(src, dst)
+    new_name = scenario_new.check_name(new_name, scen_root)     # same rules as a new scenario: no trailing dot, NUL/CON…, not taken
+    dst = os.path.join(scen_root, new_name)
     try:
+        shutil.copytree(src, dst)
         st = sc.Store()
         s = sc.Scenario(dst, store=st)
         scenario_layers.attach_external(s)
@@ -463,7 +492,11 @@ def create_scenario(scen_root, base, save_path, new_name, owners=True, ipus=True
                 notes += scenario_layers.pack_sync_apply(s, rep['pack'], True)['notes']
         written = st.save([p for p in s.paths if p in st.dirty])['written']
         scenario_layers.rename_copy(dst, new_name)
-    except Exception:
-        shutil.rmtree(dst, ignore_errors=True)
+    except BaseException:
+        if os.path.isdir(dst):
+            try:
+                scenario_layers._rmtree(dst)     # also read-only files: a leftover folder would block the retry
+            except OSError:
+                pass
         raise
     return {'scenario': new_name, 'notes': notes, 'written': len(written)}

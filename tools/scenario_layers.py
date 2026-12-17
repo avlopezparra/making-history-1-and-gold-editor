@@ -15,7 +15,10 @@ import math
 import os
 import re
 import shutil
+import stat
+import threading
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 import scenario_core as sc
 from scenario_core import prop, objs
@@ -108,6 +111,7 @@ def _rekey(st, old, new):
 def rename_copy(dst, new_name, local_shared=False):
     """Gives a copied scenario folder its own name in scenario.xml and scenarioInfo.xml (the game menu reads the latter;
     with the base's name the copy does not show up). local_shared: shared data paths point inside the folder."""
+    _pin_country_descriptions(dst)
     for fn in ('scenario.xml', 'scenarioInfo.xml'):
         f = os.path.join(dst, fn)
         if not os.path.exists(f):
@@ -119,38 +123,102 @@ def rename_copy(dst, new_name, local_shared=False):
             raw = re.sub(r'(name="fileSharedData" value=")[^"]*[\\/]([^"\\/]+)(")',
                          lambda m: m.group(1) + m.group(2) + m.group(3) if os.path.exists(os.path.join(dst, m.group(2))) else m.group(0), raw)
         for k in ('strName', 'strDisplayName'):
-            raw = re.sub(r'(name="%s" value=")[^"]*(")' % k, lambda m: m.group(1) + new_name + m.group(2), raw, count=1)
+            raw = re.sub(r'(name="%s" value=")[^"]*(")' % k, lambda m: m.group(1) + xml_attr(new_name) + m.group(2), raw, count=1)
         open(f, 'wb').write(raw.encode('utf-8'))
+
+
+def xml_attr(v):
+    """Text for a value="..." attribute: a raw '&' (e.g. «Rock & Roll») makes scenario.xml invalid XML."""
+    return escape(v, {'"': '&quot;'})
+
+
+def _rmtree(d):
+    """Deletes a folder even with read-only files (copied from a CD or archive): ignore_errors skipped them and left it."""
+    def onexc(fn, p, e):
+        os.chmod(p, stat.S_IWRITE)
+        fn(p)
+    shutil.rmtree(d, onexc=onexc)
+
+
+def _pin_country_descriptions(dst):
+    """A Player without sidShortDescription gets SID.Game.Country.Description.<scenario strName>.<country> from the engine:
+    once renamed, the stock texts of an official scenario (system/locale/en/stringTableScenarios.xml) no longer match and
+    every description is lost. Pins the stock SID on those Players, only when it exists (a SID without text stops the game)."""
+    from html import unescape
+    sx, gs = os.path.join(dst, 'scenario.xml'), os.path.join(dst, 'gamestate.xml')
+    loc = os.path.join(dst, '..', '..', '..', '..', 'system', 'locale', 'en', 'stringTableScenarios.xml')
+    m = re.search(r'name="strName" value="([^"]*)"', open(sx, 'rb').read().decode('utf-8')) if os.path.exists(sx) else None
+    if not (m and os.path.exists(gs) and os.path.exists(loc)):
+        return
+    slug = lambda x: re.sub(r'[^a-z0-9]', '', unescape(x).lower())
+    pre = 'SID.Game.Country.Description.'
+    stock = {slug(c): sid for sid, sc_, c in re.findall(r'id="(%s([^".]*)\.([^"]*))"' % re.escape(pre),
+                                                         open(loc, 'rb').read().decode('utf-8', 'replace'))
+             if slug(sc_) == slug(m.group(1))}
+    if not stock:
+        return
+    raw = open(gs, 'rb').read().decode('utf-8')
+
+    def pin(b):
+        blk = b.group(0)
+        n = re.search(r'([ \t]*)<property name="strName" value="([^"]*)"\s*/>(\r?\n)', blk)
+        if 'sidShortDescription' in blk or not n or slug(n.group(2)) not in stock:
+            return blk
+        return blk[:n.end()] + '%s<property name="sidShortDescription" value="%s"/>%s' % (
+            n.group(1), stock[slug(n.group(2))], n.group(3)) + blk[n.end():]
+    new = re.sub(r'<object type="Player"[^>]*>(?:(?!</object>).)*</object>', pin, raw, flags=re.S)
+    if new != raw:
+        open(gs, 'wb').write(new.encode('utf-8'))
 
 
 def save_as_new(s, new_name):
     """Copies the scenario to scenarios/<new_name> with its shared data inside (like a mod) and writes there
     the unsaved changes. The original scenario stays as it was on disk."""
-    new_name = new_name.strip()
-    if not new_name or re.search(r'[\\/:*?"<>|]', new_name):
-        raise ValueError('nombre de carpeta no válido')
+    import scenario_new
+    new_name = scenario_new.check_name(new_name)     # same rules as a new scenario: no trailing dot, no NUL/CON…, not taken
     dst = os.path.join(sc.SCEN_ROOT, new_name)
-    if os.path.exists(dst):
-        raise ValueError('ya existe la carpeta «%s»' % new_name)
     st = s.s
-    shutil.copytree(s.dir, dst)
-    moved = []
-    for p in list(s.paths):
-        if p in st.docs and p.startswith(os.path.abspath(s.dir) + os.sep):
-            q = os.path.join(dst, os.path.relpath(p, s.dir))
-        elif p in getattr(s, 'external', []):
-            q = os.path.join(dst, os.path.basename(p))
-            shutil.copy2(p, q)
-        else:
-            continue
-        if p in st.dirty:
-            _rekey(st, p, q)
-            moved.append(q)
+    moved = []      # (original path, path in the copy)
+    state = (set(st.dirty), set(st.restructured))
+    try:
+        shutil.copytree(s.dir, dst)
+        for p in list(s.paths):
+            if p in st.docs and p.startswith(os.path.abspath(s.dir) + os.sep):
+                q = os.path.join(dst, os.path.relpath(p, s.dir))
+            elif p in getattr(s, 'external', []):
+                q = os.path.join(dst, os.path.basename(p))
+                shutil.copy2(p, q)
+            else:
+                continue
+            if p in st.dirty:
+                _rekey(st, p, q)
+                moved.append((p, q))
+        for r, _, fs in os.walk(dst):       # copy2 keeps read-only (game copied from a CD/archive): saving over it failed
+            for f in fs:
+                os.chmod(os.path.join(r, f), os.stat(os.path.join(r, f)).st_mode | stat.S_IWRITE)
+        written = st.save([q for _, q in moved]) if moved else {'written': [], 'history': None}
+        rename_copy(dst, new_name, local_shared=True)
+        import scenario_extra
+        scenario_extra.ensure_dirs(dst)      # game/ and ui/ with namespace.xml and UICommand*.xml, like ed.exe
+    except BaseException:
+        # all or nothing: documents back under their original paths with their pending changes, no half-made folder
+        for p, q in moved:
+            if q in st.docs:
+                _rekey(st, q, p)
+        st.dirty.clear(); st.dirty.update(state[0])
+        st.restructured.clear(); st.restructured.update(state[1])
+        if os.path.isdir(dst):
+            try:
+                _rmtree(dst)
+            except OSError:
+                pass
+        raise
+    # the copy's documents leave the store: element ids another open page still holds (a scenario sharing the same
+    # ScenarioDefaults file) must not resolve into the new scenario's files; it reopens them from disk
+    st.revert([q for _, q in moved])
+    for p, _ in moved:
+        if os.path.exists(p):       # a document made this session (e.g. new sharedDataEvents.xml) has no original on disk
             st.open(p)      # the original (unchanged, from disk) remains available for other scenarios
-    written = st.save(moved) if moved else {'written': [], 'history': None}
-    rename_copy(dst, new_name, local_shared=True)
-    import scenario_extra
-    scenario_extra.ensure_dirs(dst)      # game/ and ui/ with namespace.xml and UICommand*.xml, like ed.exe
     return {'scenario': new_name, 'written': written['written'], 'history': written['history']}
 
 
@@ -232,22 +300,32 @@ def surrendered(s, countries=None, historic=None):
     return out
 
 
-def toggle_historic(s, country, region):
-    """Adds or removes a region from a country's historic ones (creates the HistoricCountry if missing)."""
+def toggle_historic(s, country, region, shared=True):
+    """Adds or removes a region from a country's historic ones (creates the HistoricCountry if missing).
+    shared=False (automatic region flows, saved without asking): a list in a shared ScenarioDefaults file is not changed."""
     st = s.s
+    ext = () if shared else set(getattr(s, 'external', []))
+    skip = {'added': None, 'note': 'AVISO: %s no cambia como región histórica de %s: esa lista está en un archivo compartido de '
+            'ScenarioDefaults (la usan otros escenarios); guarda como escenario nuevo y cámbialo allí' % (region, country)}
     hs = [h for h in s.all('HistoricCountry') if prop(h, 'strCountry') == country]
     for h in hs:
         for k in objs(h):
             if prop(k, 'strRegion') == region:
+                if st.doc_of.get(k) in ext:
+                    return skip
                 st.remove(k)
                 return {'added': False, 'note': '%s ya no es región histórica de %s' % (region, country)}
     if hs:
         h = hs[0]
+        if st.doc_of.get(h) in ext:
+            return skip
     else:
-        lists = [st.parent[x] for x in s.all('HistoricCountry')]
+        lists = list(s.all('HistoricCountry'))
         if not lists:
             raise ValueError('el escenario no tiene lista de países históricos (sharedDataHistoricCountries.xml)')
-        par = lists[0]
+        if st.doc_of.get(lists[0]) in ext:      # the list's parent may be the file root, which has no doc_of
+            return skip
+        par = st.parent[lists[0]]
         h = ET.Element('object', {'type': 'HistoricCountry', 'name': 'objHistoricCountryList'})
         ET.SubElement(h, 'property', {'name': 'strCountry', 'value': country})
         # alphabetical order as in the original file
@@ -333,15 +411,22 @@ def add_sea_region(s, name, mother=None, text=None):
     return notes
 
 
+def _fleet_notes(update_notes):
+    """Scenario.update moves docked fleets with their city (docked_follow); keep only those notes, the caller writes its own move note."""
+    return [n for n in update_notes if n.startswith('flota ')]
+
+
 def reassign_by_geometry(s, name, geom, sea=False):
     """Everything left inside the new region goes to it: cities and producers (from any region it was
     clipped from) and armies / aircraft (land) or fleets (sea)."""
     from shapely.geometry import Point
+    from shapely.prepared import prep
     st = s.s
     notes = []
     if geom is None:
         return notes
-    inside = lambda e: (lambda xy: xy is not None and geom.buffer(1e-6).covers(Point(xy[0], xy[1])))(sc.parse_vec(prop(e, 'vecPosition')))
+    zone = prep(geom.buffer(1e-6))       # once per region: buffering per city/unit took minutes on «Aplicar»
+    inside = lambda e: (lambda xy: xy is not None and zone.covers(Point(xy[0], xy[1])))(sc.parse_vec(prop(e, 'vecPosition')))
     if not sea:
         land = {prop(r, 'strName'): r for r in s.regions(sea=False)}
         new = land.get(name)
@@ -351,8 +436,9 @@ def reassign_by_geometry(s, name, geom, sea=False):
             for c in s.all(t):
                 if st.parent.get(c) is not new and inside(c):
                     old = prop(st.parent[c], 'strName')
-                    s.update(st.eid(c), {'__region': name})
+                    moved = s.update(st.eid(c), {'__region': name})
                     notes.append('%s %s pasa de %s a %s' % ('ciudad' if t == 'City' else 'recurso', prop(c, 'strName'), old, name))
+                    notes += _fleet_notes(moved)
         kinds = ('Army', 'AirForce', 'Fleet')   # fleets docked in a port left inside also move
     else:
         kinds = ('Fleet',)
@@ -488,12 +574,40 @@ def set_region_population(s, region, population):
 
 
 def set_historic(s, region, countries):
-    """Makes the region historic of exactly 'countries' (removed from the other historic countries)."""
+    """Makes the region historic of exactly 'countries' (removed from the other historic countries).
+    Used by automatic region flows (register, Adecuar) that save without asking: shared ScenarioDefaults lists are left alone."""
     notes = []
     want = set(countries or [])
     have = {prop(h, 'strCountry') for h in s.all('HistoricCountry') if any(prop(k, 'strRegion') == region for k in objs(h))}
     for c in sorted(have - want) + sorted(want - have):
-        notes.append(toggle_historic(s, c, region)['note'])
+        notes.append(toggle_historic(s, c, region, shared=False)['note'])
+    return notes
+
+
+def historic_all(s, country, mode='add', controlled=False):
+    """«Todas las regiones actuales»: the country's historic regions (HistoricCountry, used to release / liberate it)
+    get every region it owns now (controlled=True: also those it occupies). mode 'add' keeps the ones it had, 'replace'
+    leaves only the current ones. A list in a shared ScenarioDefaults file is not changed (shared=False). The coveted
+    territories (player region lists) are not touched."""
+    if country not in s.countries():
+        raise ValueError('no existe el país «%s»' % country)
+    if mode not in ('add', 'replace'):
+        raise ValueError('modo no válido: %s (add o replace)' % mode)
+    if not s.all('HistoricCountry'):
+        raise ValueError('el escenario no tiene lista de países históricos (sharedDataHistoricCountries.xml)')
+    regs = list(dict.fromkeys(prop(r, 'strName') for r in s.regions(sea=False)
+                              if prop(r, 'strOwner') == country or controlled and prop(r, 'strController') == country))
+    if not regs and mode == 'replace':
+        raise ValueError('%s no tiene regiones: no se reemplazan sus regiones históricas por ninguna' % country)
+    have = {prop(k, 'strRegion') for h in s.all('HistoricCountry') if prop(h, 'strCountry') == country for k in objs(h)}
+    todo = [r for r in regs if r not in have] + (sorted(have - set(regs)) if mode == 'replace' else [])
+    res = [toggle_historic(s, country, r, shared=False) for r in todo]
+    done = [x for x in res if x['added'] is not None]
+    notes = ['%s: %d regiones históricas añadidas y %d quitadas' % (country, sum(1 for x in done if x['added']),
+                                                                     sum(1 for x in done if x['added'] is False))]
+    if len(done) < len(res):
+        notes.append('AVISO: %d regiones no cambian: la lista histórica de %s está en un archivo compartido de ScenarioDefaults '
+                     '(la usan otros escenarios); guarda como escenario nuevo y cámbialo allí' % (len(res) - len(done), country))
     return notes
 
 
@@ -609,16 +723,43 @@ def create_flows(s, origin, targets, kind='trade'):
 
 
 # ---------------------------------------------------------------------------------------- textos y regionpack
+def _list_string_table(s, game_dir):
+    """game/namespace.xml must name stringTable.xml, else the game ignores it and a SID only defined there stops the load
+    («is not valid for a property of type StringID»; seen on Gold with a «Guardar como» copy of The Politics of Appeasement).
+    Through the Store: written on «Guardar», undone by «Revertir» (before, it was written to disk at once)."""
+    st = s.s
+    ns = os.path.abspath(os.path.join(game_dir, 'namespace.xml'))
+    if ns not in st.docs and not os.path.exists(ns):
+        files = '<file name="scenarioDefs.xml"/>' if os.path.exists(os.path.join(game_dir, 'scenarioDefs.xml')) else ''
+        st.new_doc(ns, '<namespace name="Name Space" version="0.1">%s<stringTable filename="stringTable.xml"/></namespace>' % files)
+    else:
+        root = st.open(ns).getroot()
+        if root.find('stringTable') is None:
+            e = ET.SubElement(root, 'stringTable', {'filename': 'stringTable.xml'})
+            st.parent[e], st.doc_of[e] = root, ns
+            st.dirty.add(ns)
+            st.restructured.add(ns)
+    if ns not in s.paths:
+        s.paths.append(ns)
+
+
 def set_string(s, sid, value):
     """Visible text of a SID in the scenario game/stringTable.xml (creates it if missing)."""
     if not re.fullmatch(r'SID(\.[A-Za-z0-9_\-]+)+', sid or ''):
         # the game's schema only accepts SID.x.y ids: one FSID.* entry makes the whole scenario fail to load («Error creating game»)
         raise ValueError('identificador de texto no válido para el escenario: %s (debe ser SID.…)' % sid)
+    return put_string(s, sid, value)[0]
+
+
+def put_string(s, sid, value):
+    """set_string without the SID check (scenario_core.set_region_string also takes ids already in use).
+    Through the Store: written on «Guardar», undone by «Revertir». Returns (path, added: the SID was new)."""
     path = os.path.abspath(os.path.join(s.dir, 'game', 'stringTable.xml'))
     st = s.s
-    if not os.path.exists(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        open(path, 'w', encoding='utf-8', newline='\r\n').write('<?xml version="1.0" encoding="UTF-8"?>\n<stringTable existence="optional">\n</stringTable>\n')
+    added = False
+    if path not in st.docs and not os.path.exists(path):      # new file on «Guardar», like every other edit
+        st.new_doc(path, '<stringTable existence="optional"></stringTable>')
+    _list_string_table(s, os.path.dirname(path))
     root = st.open(path).getroot()
     for e in root.iter('string'):
         if e.get('id') == sid:
@@ -632,10 +773,11 @@ def set_string(s, sid, value):
         st.doc_of[e] = path
         st.dirty.add(path)
         st.restructured.add(path)
+        added = True
     if path not in s.paths:
         s.paths.append(path)
     s.strings[sid] = value
-    return path
+    return path, added
 
 
 def set_pack(s, pack):
@@ -958,7 +1100,7 @@ def keep_city_owners(s, pm, before, max_dist=2.5):
         inner = g.buffer(-0.05)
         q = nearest_points(inner if not inner.is_empty else g, pt)[0]
         old = prop(par, 'strName')
-        s.update(s.s.eid(c), {'__region': prop(r, 'strName')})
+        moved = s.update(s.s.eid(c), {'__region': prop(r, 'strName')})
         el = next((p for p in c.iter('property') if p.get('name') == 'vecPosition'), None)
         if el is not None:
             v = (el.get('value') or '').strip('[] ').split(',')
@@ -966,6 +1108,7 @@ def keep_city_owners(s, pm, before, max_dist=2.5):
             s.s.dirty.add(s.s.doc_of[c])
         notes.append('ciudad %s: vuelve a %s (%s) en vez de %s; la proyección del mapa la dejaba %.1f° fuera'
                      % (prop(c, 'strName'), prop(r, 'strName'), owner, old, d))
+        notes += _fleet_notes(moved)
     return notes
 
 
@@ -987,12 +1130,55 @@ def fix_ports(s, pm, max_dist=3.0):
     return notes
 
 
+# Region shapes of installed regionpacks, shared by every PackMap of this process. Before, each map compatibility plan rebuilt
+# ~3000 shapes one by one (~100 s) and «Aplicar» did it again. Key: map folder + regions.bin/.nts version.
+_MESHES = {}
+_MESH_LOCK = threading.Lock()
+
+
+def _mesh_fast(m, r):
+    """new_region.mesh_polygon with shapely's array functions (same triangles, same filter, same union: identical result)."""
+    import numpy
+    import shapely
+    import mhmap
+    tris = [t for t in (t for s in mhmap.region_shapes(m, r) for t in s.triangles()) if len(set(t)) == 3]
+    if not tris:
+        return shapely.union_all([])
+    polys = shapely.polygons(numpy.asarray(tris, dtype=float))
+    return shapely.union_all(polys[shapely.area(polys) > 0])
+
+
+def _shared_meshes(folder):
+    """mesh(m, i) for PackMap: a few shapes one by one; from the 20th, all the missing ones at once in parallel threads
+    (shapely releases the GIL), since then the caller is going through the whole map."""
+    from concurrent.futures import ThreadPoolExecutor
+    x = os.path.join(folder, 'xml')
+    key = (os.path.normcase(os.path.abspath(folder)),) + tuple(
+        (st.st_mtime_ns, st.st_size) for st in (os.stat(os.path.join(x, f)) for f in ('regions.bin', 'regions.nts')))
+
+    def mesh(m, i):
+        with _MESH_LOCK:
+            t = _MESHES.get(key)
+            if t is None:
+                for k in [k for k in _MESHES if k[0] == key[0]]:      # older version of the same map
+                    del _MESHES[k]
+                t = _MESHES[key] = {}
+            if i not in t:
+                if len(t) < 20:
+                    t[i] = _mesh_fast(m, i)
+                else:
+                    idx = [g.index for g in m['regions'] if g.index not in t]
+                    with ThreadPoolExecutor(os.cpu_count() or 4) as ex:
+                        t.update(zip(idx, ex.map(lambda r: _mesh_fast(m, r), idx)))
+            return t[i]
+    return mesh
+
+
 class PackMap:
     """Regions of an installed regionpack: names (with RegionRename), whether they are sea, neighbors and geometry."""
     def __init__(self, pack, folder=None):
         import mhmap
         import editor_core
-        import new_region
         self.pack = pack
         self.dir = folder or os.path.join(editor_core.MAPS, pack)
         if not os.path.exists(os.path.join(self.dir, 'xml', 'regions.bin')):
@@ -1006,7 +1192,7 @@ class PackMap:
         self.sea = {self.name[g.index]: g.u_type == 0 for g in R}
         self.nb = {self.name[g.index]: [self.name[n] for n in g.neighbors if n != g.index] for g in R}
         self._geo = {}
-        self._mesh = new_region.mesh_polygon
+        self._mesh = _shared_meshes(self.dir)
         p = os.path.join(self.dir, 'changelog.json')
         import changelog_keys
         self.changelog = changelog_keys.load(p)
@@ -1044,14 +1230,33 @@ def pack_mismatch(s, pack):
     return missing, extra
 
 
+def _pack_renames(pm, have):
+    """Regions renamed in the regionpack that the scenario still has with the old name: [{'de', 'a', 'texto'}], in order.
+    Also the map.xml RegionRename entries even if the changelog does not note them (renamed before they were noted): without
+    this the region «Rostov» was removed and «Rostov Oblast» recreated from a neighbor, with that neighbor's owner and population."""
+    rens = [{'de': a, 'a': b} for a, b in getattr(pm, 'renames', {}).items() if a != b]
+    for e in pm.changelog:
+        rens += e.get('renombradas', [])
+    have, out = set(have), []
+    for r in rens:
+        if r['de'] in have and r['a'] not in have and r['a'] in pm.sea:
+            out.append(r)
+            have.discard(r['de'])
+            have.add(r['a'])
+    return out
+
+
 def pack_sync_plan(s, pack):
     """What must change for the scenario to match regionpack 'pack':
+    'rename': scenario regions the regionpack renamed (pack_sync_apply renames them first, keeping their data);
     'remove': scenario regions the map lacks (their content goes to 'into');
     'add': map regions without data in the scenario (taken from 'mother')."""
     pm = PackMap(pack)
     P = prop
     land = {P(r, 'strName'): r for r in s.regions(sea=False)}
     seas = {P(r, 'strName') for r in s.regions(sea=True)}
+    ren = {r['de']: r['a'] for r in _pack_renames(pm, set(land) | seas)}
+    ren_to = set(ren.values())
     madre = {}
     logs = list(pm.changelog)
     cur = sc.pack_of(s)
@@ -1099,7 +1304,7 @@ def pack_sync_plan(s, pack):
     for k, (n, r) in enumerate(land.items()):
         if k % 25 == 0:
             tick(k, len(land), 'Comparando las regiones del escenario con el mapa')
-        if n in pm.sea and not pm.sea[n] and n not in clash:
+        if (n in pm.sea and not pm.sea[n] and n not in clash) or n in ren:
             continue        # on the map it is sea (e.g. a lake created as land): the land one is removed and the sea one added
         into = geo_into.get(n)
         if into is None:
@@ -1115,22 +1320,22 @@ def pack_sync_plan(s, pack):
         if into is None:
             # its mother in some known changelog, if it exists on the map
             into = next((m for m in [madre.get(n)] if m and m in land and m in pm.sea and not pm.sea[m]), None)
-        remove.append({'name': n, 'sea': False, 'into': into, 'owner': P(r, 'strOwner'), 'clash': n in clash,
+        remove.append({'name': n, 'sea': False, 'into': ren.get(into, into), 'owner': P(r, 'strOwner'), 'clash': n in clash,
                        'cities': [P(c, 'strName') for c in objs(r) if c.get('type') == 'City']})
-    gone_seas = [n for n in seas if n not in pm.sea or not pm.sea[n]]       # nor if on the map it is now land
+    gone_seas = [n for n in seas if (n not in pm.sea or not pm.sea[n]) and n not in ren]       # nor if on the map it is now land
     # fleets of a sea that goes away move to the new-map sea overlapping it most (before they pointed to a missing region)
     sea_into = _overlap_best(pa, gone_seas, pm, [m for m, is_sea in pm.sea.items() if is_sea], nearest=True) if pa is not None else {}
     for n in gone_seas:
         remove.append({'name': n, 'sea': True, 'into': sea_into.get(n), 'owner': '', 'cities': []})
     for n, is_sea in pm.sea.items():
-        if n in skip:
+        if n in skip or n in ren_to:
             continue
         if is_sea and n not in seas:
             add.append({'name': n, 'sea': True, 'mother': next((x for x in pm.nb[n] if x in seas), None)})
         elif not is_sea and (n not in land or n in clash):
             m = geo_src.get(n)
             if m is not None:
-                add.append({'name': n, 'sea': False, 'mother': m, 'geo': True, 'clash': n in clash})
+                add.append({'name': n, 'sea': False, 'mother': ren.get(m, m), 'geo': True, 'clash': n in clash})
                 continue
             m = madre.get(n)
             if not (m and m in land):
@@ -1139,8 +1344,9 @@ def pack_sync_plan(s, pack):
                 m = max(cand, key=lambda x: (g.intersection(pm.geom(x).buffer(1e-4)).length if g is not None and pm.geom(x) is not None else 0)) if cand else None
             if not (m and m in land):
                 m = island_source(pm, n, land, eqs)
-            add.append({'name': n, 'sea': False, 'mother': m})
-    return {'pack': pack, 'remove': remove, 'add': add, 'current_pack': sc.pack_of(s)}
+            add.append({'name': n, 'sea': False, 'mother': ren.get(m, m)})
+    return {'pack': pack, 'rename': [{'from': a, 'to': b} for a, b in ren.items()], 'remove': remove, 'add': add,
+            'current_pack': sc.pack_of(s)}
 
 
 def _overlap_best(src, names, dst, dst_names, nearest=False):
@@ -1217,7 +1423,7 @@ def _city_and_liberate(s, region, c, geom):
             x, y = random_point_in(geom, region)
         try:
             notes += create_city(s, want['name'], float(x), float(y), want.get('ipus', 1), want.get('population', 0),
-                                 want.get('display'), want.get('port') or None, region=region)[1]
+                                 want.get('display'), want.get('port') or None, region=region, geom=geom)[1]
         except ValueError as e:
             notes.append('AVISO ciudad %s: %s' % (want['name'], e))
     return notes + unsurrender(s, prop(reg, 'strOwner'), region)
@@ -1347,8 +1553,11 @@ def apply_texts(s, changelog):
                 want[t['region']] = t['texto']
     n = 0
     for r in s.regions():
-        name, sid = prop(r, 'strName'), prop(r, 'sidName')
-        if name in want and sid and s.strings.get(sid) != want[name]:
+        name = prop(r, 'strName')
+        sid = prop(r, 'sidName') or sc.default_region_sid(name)     # the game's default when the region has none
+        if name in want and s.strings.get(sid) != want[name]:
+            if not prop(r, 'sidName'):
+                s.s.set_prop(r, 'sidName', sid)
             sc.set_region_string(s, sid, want[name])
             n += 1
     return ['%d nombre(s) visible(s) de región aplicado(s) desde el changelog' % n] if n else []
@@ -1364,18 +1573,9 @@ def pack_sync_apply(s, pack, switch=True, pop_mode='area'):
     pm = PackMap(pack)
     notes = []
     # regiones renombradas en el regionpack (changelog «renombradas»): se renombran, no se quitan y se vuelven a crear
-    have = {prop(r, 'strName') for r in s.regions()}
-    # also the map.xml RegionRename entries even if the changelog does not note them (renamed before they were noted): without this the
-    # region «Rostov» was removed and «Rostov Oblast» recreated from a neighbor, with that neighbor's owner and population
-    rens = [{'de': a, 'a': b} for a, b in getattr(pm, 'renames', {}).items() if a != b]
-    for e in pm.changelog:
-        rens += e.get('renombradas', [])
-    for r in rens:
-            if r['de'] in have and r['a'] not in have and r['a'] in pm.sea:
-                progress.step(8, 'Renombrando %s a %s' % (r['de'], r['a']))
-                notes += rename_region(s, r['de'], r['a'], r.get('texto'))
-                have.discard(r['de'])
-                have.add(r['a'])
+    for r in _pack_renames(pm, {prop(r, 'strName') for r in s.regions()}):
+        progress.step(8, 'Renombrando %s a %s' % (r['de'], r['a']))
+        notes += rename_region(s, r['de'], r['a'], r.get('texto'))
     cur = sc.pack_of(s)
     import editor_core
     owners_before = None
@@ -1553,14 +1753,50 @@ def _pack_add_one(s, pm, x, c, pending, pdata, pop_mode, own_scen):
     return notes
 
 
-def rehome_transferred(s, pm):
+def rehome_transferred(s, pm, areas=None, moved=None):
     """Changelog transfers (cut / add area between existing regions): cities and resources that were in the region
     the area came from and that now fall inside the region that received it move to the latter. Only the source and
-    destination regions named by the changelog are checked; a city that falls in none of them is not touched."""
+    destination regions named by the changelog are checked; a city that falls in none of them is not touched.
+    areas = [(from, to, polygon)] (a save in the editor): only what lies inside the area actually moved goes, so a city
+    that was already outside its own region elsewhere is left alone. moved: list that receives each move (for «Volver»)."""
     from shapely.geometry import Point
     st = s.s
+    if areas is not None:
+        from shapely.ops import unary_union
+        land = {prop(r, 'strName') for r in s.regions(sea=False)}
+        by = {}
+        for a, b, p in areas:
+            if a in land and b in land and a != b:
+                by.setdefault((a, b), []).append(p)
+        by = {k: unary_union(v).buffer(1e-6) for k, v in by.items()}
+        notes = []
+        for t in ('City', 'Producer'):
+            for c in s.all(t):
+                par = st.parent.get(c)
+                old = prop(par, 'strName') if par is not None else None
+                xy = sc.parse_vec(prop(c, 'vecPosition'))
+                if xy is None:
+                    continue
+                pt = Point(xy[0], xy[1])
+                n = next((b for (a, b), g in by.items() if a == old and g.covers(pt)), None)
+                if n is None:
+                    continue
+                rec = {'type': t, 'name': prop(c, 'strName'), 'pos': prop(c, 'vecPosition'), 'from': old, 'to': n,
+                       'owner': prop(c, 'strOwner'), 'controller': prop(c, 'strController'), 'index': list(par).index(c)}
+                notes.append('%s %s pasa de %s a %s (área traspasada)' % ('ciudad' if t == 'City' else 'recurso', rec['name'], old, n))
+                notes += _fleet_notes(s.update(st.eid(c), {'__region': n}))
+                if moved is not None:
+                    moved.append(rec)
+        return notes
+    from shapely import wkt
+    notes, old_log = [], []
+    for e in pm.changelog:      # saves that recorded their areas: exactly those, in order; older ones: position heuristic
+        if e.get('transfer_areas'):
+            notes += rehome_transferred(s, pm, areas=[(t['from'], t['to'], wkt.loads(t['polygon'])) for t in e['transfer_areas']])
+        else:
+            old_log.append(e)
     src, dst = set(), set()
-    for e in pm.changelog:
+    for e in old_log:
         for t in e.get('traspasos', []):
             if t.get('de') and t.get('a'):
                 src.add(t['de'])
@@ -1568,10 +1804,10 @@ def rehome_transferred(s, pm):
     land = {prop(r, 'strName'): r for r in s.regions(sea=False)}
     src &= set(land)
     dst &= set(land)
-    notes = []
     if not src or not dst:
         return notes
-    geo = {n: pm.geom(n) for n in dst if pm.geom(n) is not None}
+    geo = {n: g.buffer(1e-6) for n in dst for g in [pm.geom(n)] if g is not None}     # buffered once, not per city
+    owns = {n: (lambda g: g.buffer(1e-6) if g is not None else None)(pm.geom(n)) for n in src}
     for t in ('City', 'Producer'):
         for c in s.all(t):
             par = st.parent.get(c)
@@ -1580,15 +1816,48 @@ def rehome_transferred(s, pm):
             xy = sc.parse_vec(prop(c, 'vecPosition'))
             if xy is None:
                 continue
-            own = pm.geom(prop(par, 'strName'))
+            own = owns[prop(par, 'strName')]
             pt = Point(xy[0], xy[1])
-            if own is not None and own.buffer(1e-6).covers(pt):
+            if own is not None and own.covers(pt):
                 continue
             for n, g in geo.items():
-                if n != prop(par, 'strName') and g.buffer(1e-6).covers(pt):
-                    s.update(st.eid(c), {'__region': n})
-                    notes.append('%s %s pasa de %s a %s (área traspasada)' % ('ciudad' if t == 'City' else 'recurso', prop(c, 'strName'), prop(par, 'strName'), n))
+                if n != prop(par, 'strName') and g.covers(pt):
+                    old = prop(par, 'strName')
+                    moved = s.update(st.eid(c), {'__region': n})
+                    notes.append('%s %s pasa de %s a %s (área traspasada)' % ('ciudad' if t == 'City' else 'recurso', prop(c, 'strName'), old, n))
+                    notes += _fleet_notes(moved)
                     break
+    return notes
+
+
+def replay_rehomed(s, moves, back):
+    """Moves recorded by rehome_transferred(moved=...): back=True puts each object in its old region with its old
+    owner and controller («Volver»), back=False moves it again («Rehacer»). Objects are found by type, name and position."""
+    st = s.s
+    notes = []
+    for m in (reversed(moves) if back else moves):
+        here, there = (m['to'], m['from']) if back else (m['from'], m['to'])
+        c = next((c for c in s.all(m['type']) if prop(c, 'strName') == m['name'] and prop(c, 'vecPosition') == m['pos']
+                  and st.parent.get(c) is not None and prop(st.parent[c], 'strName') == here), None)
+        if c is None:
+            notes.append('AVISO: %s %s no está en %s; no se mueve a %s' % ('la ciudad' if m['type'] == 'City' else 'el recurso',
+                                                                         m['name'], here, there))
+            continue
+        notes += _fleet_notes(s.update(st.eid(c), {'__region': there}))
+        if back and m.get('index') is not None and m['index'] < len(st.parent[c]):
+            reg = st.parent[c]          # same place among its region's children as before: the file is as it was
+            st.detach(c)
+            st.attach(c, reg, path=st.doc_of[reg], index=m['index'])
+        if back:
+            for k, v in (('strOwner', m.get('owner')), ('strController', m.get('controller'))):
+                if v is not None and prop(c, k) != v:
+                    st.set_prop(c, k, v)
+                elif v is None:          # it had none (follows its region): the one the move added goes
+                    for p in [p for p in c if p.tag == 'property' and p.get('name') == k]:
+                        c.remove(p)
+                        st.touch(c, structural=True)
+        notes.append('%s %s vuelve de %s a %s' % ('ciudad' if m['type'] == 'City' else 'recurso', m['name'], here, there)
+                     if back else '%s %s pasa de %s a %s (área traspasada)' % ('ciudad' if m['type'] == 'City' else 'recurso', m['name'], here, there))
     return notes
 
 
@@ -1607,18 +1876,27 @@ def rename_region(s, old, new, text=None):
     if new in names:
         raise ValueError('ya existe una región llamada %s en el escenario' % new)
     reg = names[old]
+    # no sidName: the game looks up its default ID built from strName; pin the old ID so the visible name survives the rename
+    sid = prop(reg, 'sidName') or sc.default_region_sid(old)
+    st.set_prop(reg, 'sidName', sid)
     st.set_prop(reg, 'strName', new)
-    n = 0
+    n, outside = 0, 0
+    ext = set(getattr(s, 'external', []))
     for p in s.paths:
         for el in st.docs[p].getroot().iter('property'):
             if el.get('name') in REGION_PROPS and el.get('value') == old:
+                if p in ext:      # shared ScenarioDefaults data: not touched (used by other scenarios)
+                    outside += 1
+                    continue
                 el.set('value', new)
                 st.dirty.add(p)
                 n += 1
     notes = ['región %s → %s (%d referencias)' % (old, new, n)]
-    sid = prop(reg, 'sidName')
-    if sid and text:
-        notes += sc.set_region_string(s, sid, text)
+    if outside:
+        notes.append('AVISO: %d referencias a %s en archivos compartidos de ScenarioDefaults no se cambian (los usan otros '
+                     'escenarios; guarda como escenario nuevo para tener tu propia copia)' % (outside, old))
+    if text or sid not in s.strings:      # pinned ID with no string: keep the old name visible
+        notes += sc.set_region_string(s, sid, text or old)
     return notes
 
 
@@ -1720,9 +1998,10 @@ def random_point_in(geom, seed=None):
     return p.x, p.y
 
 
-def create_city(s, name, x, y, ipus=1, population=0, display=None, port=None, region=None, owner=None):
+def create_city(s, name, x, y, ipus=1, population=0, display=None, port=None, region=None, owner=None, geom=None):
     """New city at (x, y): goes inside the region containing the point and belongs to its owner. Its visible name goes to the
-    scenario stringTable. 'port': sea region of the port (optional)."""
+    scenario stringTable. 'port': sea region of the port (optional). 'geom': shape of 'region' on the map being registered
+    (not yet installed): the point is checked against it instead of the installed regions.bin."""
     st = s.s
     name = (name or '').strip()
     if not name:
@@ -1735,10 +2014,14 @@ def create_city(s, name, x, y, ipus=1, population=0, display=None, port=None, re
         if reg is None:
             raise ValueError('no existe la región %s' % region)
         rname = region
-        try:
-            here = _land_region_at(s, x, y)[1]
-        except Exception:
-            here = None
+        if geom is not None:
+            from shapely.geometry import Point
+            here = region if geom.buffer(1e-6).covers(Point(x, y)) else None
+        else:
+            try:
+                here = _land_region_at(s, x, y)[1]
+            except Exception:
+                here = None
         if here != region:
             notes.append('aviso: el punto (%s, %s) queda fuera de %s%s' % (x, y, region, ' (está en %s)' % here if here else ''))
     else:
@@ -1750,7 +2033,9 @@ def create_city(s, name, x, y, ipus=1, population=0, display=None, port=None, re
     if port and port not in seas:
         raise ValueError('«%s» no es una región de mar del escenario' % port)
     el = ET.Element('object', {'type': 'City', 'name': 'objGOs'})
-    for k, v in (('strName', name), ('strOwner', owner), ('vecPosition', _vec(x, y)), ('nDirection', '0'),
+    key = re.sub(r'[^A-Za-z0-9]', '', name)
+    sid = 'SID.Game.City.Name.' + key if key else None       # a name with no ASCII letters keeps the engine default
+    for k, v in (('strName', name), ('sidName', sid), ('strOwner', owner), ('vecPosition', _vec(x, y)), ('nDirection', '0'),
                  ('nPopulation', str(int(population or 0))), ('strPortForRegion', port or None), ('strInitialWorkOrder', '')):
         if v is not None:
             ET.SubElement(el, 'property', {'name': k, 'value': v})
@@ -1758,8 +2043,9 @@ def create_city(s, name, x, y, ipus=1, population=0, display=None, port=None, re
     ET.SubElement(fac, 'property', {'name': 'nIPUs', 'value': str(int(ipus))})
     st.attach(el, reg)
     notes = ['ciudad %s creada en %s (de %s), %s IPUs' % (name, rname, owner, int(ipus))] + notes
-    if display:
-        notes += sc.set_region_string(s, 'SID.Game.City.Name.' + re.sub(r'[^A-Za-z0-9]', '', name), display.strip())
+    # always written: without it the game logs «Found no StringID» and falls back to String.<name>
+    if sid:
+        notes += sc.set_region_string(s, sid, (display or '').strip() or name)
     return st.eid(el), notes
 
 
@@ -2117,10 +2403,8 @@ def delete_country(s, name, dest=None):
             if prop(o, k) == name:
                 st.remove(o)
     notes += remove_skin(s, name)
-    for ev in list(s.all('ScriptedEventDef')):
-        if any(o.get('type') == 'PlayerGenNames' and prop(o, 'strName') == name for o in objs(ev)):
-            st.remove(ev)
-            notes.append('evento %s: quitado (era de %s)' % (prop(ev, 'strTypeLabel'), name))
+    import scenario_events
+    notes += scenario_events.drop_country(s, name)
     # archivos: game.xml deja de cargarlos; el jugador sale de gamestate.xml
     for g in s.all('GO'):
         ff = g.get('fromFile') or ''
@@ -2666,17 +2950,20 @@ def rename_country(s, old, new, code=True, keep_shown=False):
     ext = set(getattr(s, 'external', []))
     n, outside = 0, 0
     q_old = "'%s'" % old
+    # goal parameters holding countries: StringParameter strValue, or a VariableStringParameter list of strValues
+    # (TargetCountryNames of HGoalFormAlliance and others; the only literal country list in vanilla)
+    country_params = ('CountryAName', 'CountryBName', 'TargetCountryNames')
     for p in s.paths:
         for par in st.docs[p].getroot().iter('object'):
             t = par.get('type')
-            sp_name = prop(par, 'strName') if t == 'StringParameter' else None
+            sp_name = prop(par, 'strName') if t in ('StringParameter', 'VariableStringParameter') else None
             for e in par:
                 if e.tag != 'property':
                     continue
                 k, v = e.get('name'), e.get('value')
                 hit = (v == old and (k in COUNTRY_PROPS or (k == 'strName' and t in COUNTRY_NAME_TYPES)
                                      or (k == 'strKey' and t == 'MKDNode') or (k == 'strString' and t == 'WrappedString')
-                                     or (k == 'strValue' and sp_name in ('CountryAName', 'CountryBName', 'TargetCountryNames'))))
+                                     or (k in ('strValue', 'strValues') and sp_name in country_params)))
                 expr = k in ('expRession', 'expWhere') and v and q_old in v
                 if not (hit or expr):
                     continue

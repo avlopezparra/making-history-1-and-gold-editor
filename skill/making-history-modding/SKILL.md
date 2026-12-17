@@ -1,12 +1,12 @@
 ---
 name: making-history-modding
-description: Mod Making History 1 (The Calm and The Storm) and Making History Gold with MHEditor 4.2 - where the games, scenarios and regionpacks live, starting the editor (MHEditor.exe, .bat launchers, python tools/editor_server.py, HTTP API), converting regionpacks and scenarios between MH1 and Gold, importing from MH2/TGW/SWW/HOI4/EU4/Pax Historia, editing regions, events (strPlayer), 3D models, scenario XML, regions.bin/borders.brd/regions.nts map formats (u_flag), and fixing "Error creating game". Use for any Making History / MH Gold modding, scenario, map, event or model task.
+description: Mod Making History 1 (The Calm and The Storm) and Making History Gold with MHEditor 4.4 - where the games, scenarios and regionpacks live, starting the editor (MHEditor.exe, .bat launchers, python tools/editor_server.py, HTTP API), converting regionpacks and scenarios between MH1 and Gold, importing from MH2/TGW/SWW/HOI4/EU4/Pax Historia, editing regions, events (strPlayer), 3D models, scenario XML, regions.bin/borders.brd/regions.nts map formats (u_flag), and fixing "Error creating game". Use for any Making History / MH Gold modding, scenario, map, event or model task.
 ---
 
-# Making History 1 & Gold modding with MHEditor 4.2
+# Making History 1 & Gold modding with MHEditor 4.4
 
 This guide is written for an LLM agent with shell access. Flags are copied from each tool's `argparse`; the commands were
-tested on MHEditor 4.2 (source) against scratch copies (the long map-building scripts only with `--help`). When a step says
+tested on MHEditor 4.4 (source) against scratch copies (the long map-building scripts only with `--help`). When a step says
 "GUI", a human (or you through the HTTP API, see below) clicks it in the editor.
 
 **Where this guide is:** in the release zip, the folder `MHEditor\LLM_GUIDE\` (this `SKILL.md` + `reference\*.md`);
@@ -56,7 +56,8 @@ python -c "import sys; sys.path.insert(0, 'tools'); import gamepaths, json; prin
 Editor data folder (`MH_ROOT`; the source checkout root, or for the .exe the folder next to it / `Documents\MHEditor`):
 `editor_proyecto*` (one editor project per regionpack: `editor_proyecto` = MH1 World, `editor_proyecto_<pack>`,
 `editor_proyecto_gold`, `editor_proyecto_gold_<pack>`), `backup\` (original map files, conversion reports in
-`backup\conversiones\`), `logs\` (game logs, API token), `MHEditor.log`.
+`backup\conversiones\`), `logs\` (game logs, API token), `MHEditor.log` (a server started with `--escenarios` writes it,
+and `MHEditor.log.lock`, in that folder instead).
 
 ## Starting the editor
 **Compiled** (release zip `MHEditor.<version>.zip`): run `MHEditor\MHEditor.exe` (Windows 10/11, WebView2). Menu
@@ -76,13 +77,13 @@ one of:
 Pages: `/` map (region) editor, `/scenario` scenario editor, `/imagenes` (or `/images`) images, `/modelos` (or `/models`) 3D models.
 `editor_server.py` options: `--puerto N` (port, default 8765), `--juego mh1|gold`, `--pack <regionpack>`, `--no-abrir`,
 `--proyecto DIR` (map project, default `editor_proyecto`), `--respaldo DIR` (original-map backup), `--escenarios DIR`
-(scenario folder instead of the game's). If the port is busy it says so and exits (it reuses the running editor).
+(scenario folder instead of the game's; the server also writes `MHEditor.log` there). If the port is busy it says so and exits (it reuses the running editor).
 
 **Work on copies** (always, when testing or experimenting):
 ```
 python tools/editor_server.py --proyecto D:\work\proyecto --respaldo D:\work\respaldo --escenarios D:\work\escen --juego mh1 --no-abrir --puerto 8790
 ```
-`--escenarios` only redirects the scenario editor. **Install** of a regionpack, regionpack conversion and the importers still
+`--escenarios` only redirects the scenario editor (and the server's `MHEditor.log`). **Install** of a regionpack, regionpack conversion and the importers still
 write to the game folders.
 
 ## Driving the editor through its HTTP API
@@ -111,6 +112,12 @@ A POST without the token gets HTTP 403. Useful routes (all tested):
 | `POST /api/scen/revert {name}` | drop unsaved changes |
 | `POST /api/scen/convert {name, to, out, colors, infra, units_only, complete_new, remove_partisan_event, skip_images, regionpack}` | MH1<->Gold scenario conversion (`out` absolute = anywhere; relative = target game's scenarios) |
 | `GET /api/xconvert/check?scen=&pack=` / `POST /api/xconvert {scen, scen_out, pack, pack_out, skip_images}` | region editor «Convert to Gold/MH1» (writes into the other game) |
+| `POST /api/scen/event_template {name, kind, ...}` | event templates: `decision` (choices may carry `luck: [{pct, effects}]`), `peace`, `independence_turn {to, turn, grantor: 'owner'\|country, establish (Gold), no_alliance}`, `near_defeat {country, capital, lost, keep}`, … plus `repeat: once\|turn\|every:N\|silent` and `conditions: [{type: 'after', event, country, choice}]` (in memory) |
+| `POST /api/scen/choice_add {name, id, label, effects}` / `POST /api/scen/choice_remove {name, id, choice}` | add / remove a choice of an existing event window (the last one cannot be removed; defaults move to a remaining choice) |
+| `POST /api/scen/near_defeat_countries {name}` / `POST /api/scen/near_defeat {name, country, enable}` | the «Crisis al perder la patria» list (`countries`, `fixed` = the game's shared list) / add or remove a country |
+| `POST /api/scen/rows_remove {name, ids}` | mass remove of wars, flows, military access, alliances, diplomacy rows |
+| `POST /api/scen/levels {name, kind}` / `levels_save {name, kind, rows}` / `levels_preset {name, src}` | infrastructure levels (Transportation, Fortification, Agriculture); the first edit copies a shared ScenarioDefaults file into the scenario |
+| `POST /api/scen/ai_global {name}` / `ai_global_save {name, values}` | global AI rules (peace, alliance score); `values.__bloc = {members, rivals}` writes «Bloque ideológico» AI goals |
 
 ## MCP server (AI clients use the editor directly)
 `MHEditor.exe --mcp` (or `python tools/mh_mcp.py` from source) is a Model Context Protocol server over stdio: an MCP
@@ -138,7 +145,7 @@ VS Code `.vscode/mcp.json`: `{ "servers": { "mheditor": { "type": "stdio", "comm
 | `validate_scenario {scenario, object_id, offset, max_issues}` | Validate; a `list_id`, each issue an `index`, fixable ones `fix_kind` + `choices` | no |
 | `lint_events {scenario, prefix}` | event/AI checks only (strPlayer, types, region lists, wars, AI percents) | no |
 | `apply_fix {scenario, list_id, issue, choice, new_region}` | the fix button of issue `index` of list `list_id` (`evplayer` = Set strPlayer on all actions); returns the renumbered list with a new `list_id` | memory |
-| `pack_sync {scenario, pack, apply, switch, pop_mode, offset, max_items}` | Adapt to a regionpack: plan (paged), or apply | memory |
+| `pack_sync {scenario, pack, apply, switch, pop_mode, offset, max_items}` | Adapt to a regionpack: plan (regions to add, remove and rename, paged), or apply | memory |
 | `save_scenario {scenario, mode, new_name, confirm, ignore_pack, defaults_mode}` | `new` = copy to a new folder with the changes; `in_place` needs `confirm: true` and is refused while the GUI has the scenario open; `discard` | yes |
 | `convert_scenario {game, scenario, to, out_name, regionpack, ...}` | MH1<->Gold into a new folder + self-check | new folder |
 | `check_conversion {game, scenario, source_game, source_scenario}` | `convert_scenario.py --comprobar` | no |
@@ -180,7 +187,8 @@ Map checks use the installed regionpack, not unsaved region-editor edits.
 1. Scenario editor **Validate** (or `GET /api/scen/validate`): 0 errors. Its fix buttons are listed in `reference/editor.md`.
 2. Region editor **File → Validate the regionpack** for map edits.
 3. `python tools/convert_scenario.py "<scenario folder>" --a mh1|gold --comprobar` (load checks of the target game).
-4. `python tools/event_lint.py "<scenario>" [--gold] [--prefix X_]` (exit 1 if errors).
+4. `python tools/event_lint.py "<scenario>" [--gold] [--prefix X_]` (exit 0 = no errors, 1 = lint errors, 2 = bad usage, unknown scenario or
+   malformed XML).
 5. Load it in the game with the game log running (`reference/load-errors.md`).
 
 ## Reference files

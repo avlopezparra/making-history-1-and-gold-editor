@@ -19,7 +19,11 @@ ONE_SHOT = {'ActProposeDeclareWar', 'ActTransferRegionOwnership', 'ActTransferRe
             'ActIncResourceStock', 'ActIncDipRelations'}
 REPEAT_BAD = {'ActProposeDeclareWar', 'ActTransferRegionOwnership', 'ActTransferRegionControl', 'ActSetCountryGov', 'ActGrantIndependence',
               'ActCountrySurrender', 'ActFormSeparatePeaceConcessions', 'ActFormAlliancePeaceConcessions'}   # repeating units/aid can be on purpose
-PEACE = {'ActFormSeparatePeaceConcessions', 'ActFormAlliancePeaceConcessions', 'ActDevMakePeace'}
+PEACE_OFFER = {'ActProposeSeparatePeaceEndWar', 'ActProposeSeparatePeaceConcessions', 'ActProposeAlliancePeaceEndWar', 'ActProposeAlliancePeaceConcessions'}
+PEACE = {'ActFormSeparatePeaceConcessions', 'ActFormAlliancePeaceConcessions', 'ActDevMakePeace'} | PEACE_OFFER
+ANSWERED = ('TriggerEvalUntilAnsweredPlayerDecision', 'TriggerEvalUntilAnsweredPlayerDecisionThisTurn')
+DEV_OK = {'ActDevCreateUnits'}
+DEV_WARN = {'ActDevCompleteResearchProject', 'ActDevFormDefensePact'}     # editor options with a warning: research completion, forced alliance
 TRANSFER = {'ActTransferRegionOwnership', 'ActTransferRegionControl'}
 BUILTIN_VARS = ('scratch.objPlayer', 'scratch.objScriptEvent', 'scratch.bDPInterrupt')   # filled by the game
 VAR = re.compile(r'\{[^}]*\}scratch\.\w+')
@@ -44,11 +48,25 @@ M_DECVAR = ('una elección usa una variable que solo se rellena en las condicion
 M_UNPACT = ('cancela un pacto de defensa sin comprobar que existe (AccessorIsAllied): sin pacto la acción falla, la elección '
             'no se ejecuta y el turno no termina')
 M_BRACES = 'tiene llaves dobles «{{» en una variable: el juego rechaza el archivo entero y el escenario no carga'
+M_UNDERSCORE = 'una condición usa una variable con «_»: el juego no la entiende y el escenario no carga:'
 M_COUNTRY = 'nombra un país que no existe:'
 M_REGION = 'nombra una región que no existe:'
 M_TO = 'va dirigido a un país que no existe:'
-M_DEV = 'usa una acción de depuración que ningún escenario del juego usa (para la paz: ActFormSeparatePeaceConcessions):'
+M_DEV = 'usa una acción de depuración que ningún escenario del juego usa:'
+M_DEVPEACE = 'usa una acción de depuración que ningún escenario del juego usa (para la paz: ActFormSeparatePeaceConcessions):'
 M_DATE = 'fecha que no está en formato MM/DD/AAAA:'
+M_BADDATE = 'fecha que no existe o es anterior a 1601 (el juego no carga el escenario):'
+M_CHANCE = 'la probabilidad es 0 % o menos: el evento nunca ocurre:'
+M_GOV = 'usa una ideología que no existe (la elección falla y la ventana no se puede cerrar):'
+M_RES = 'usa un recurso que no existe (la elección falla y la ventana no se puede cerrar):'
+M_UNIT = 'usa una plantilla de unidad que no existe (la elección falla y la ventana no se puede cerrar):'
+M_NUNITS = 'crea menos de 1 unidad (la elección falla y la ventana no se puede cerrar):'
+M_PROJ = 'usa un proyecto de investigación que no existe (la elección falla y la ventana no se puede cerrar):'
+M_CITY = 'nombra una ciudad que no existe en esa región (la elección falla y la ventana no se puede cerrar):'
+VALUE_CHECKS = ((('ActSetCountryGov',), 'strGovType', 'gov', M_GOV),
+                (('ActIncResourceStock', 'ActDecResourceStock'), 'strResource', 'resource', M_RES),
+                (('ActDevCreateUnits',), 'strUnitTemplate', 'template', M_UNIT),
+                (('ActIncResearchProjectPoints', 'ActDecResearchProjectPoints'), 'strProjectName', 'project', M_PROJ))
 M_TRIG = 'el disparador abre una decisión que no existe:'
 M_LISTEN = 'el disparador escucha un evento que no existe:'
 M_ORPHAN = 'la decisión nunca se abre (ningún disparador apunta a ella)'
@@ -66,6 +84,10 @@ M_GENMISMATCH = ('el evento y el disparador de su decisión van a países distin
                  'la decisión que espera, el evento se repite cada turno y las ventanas se acumulan. Pon el mismo objPlayerGen en los dos:')
 M_ORDER = 'traspasa regiones antes de firmar la paz: con una batalla en la región el turno puede bloquearse. Haz primero la paz'
 M_PEACE = 'firma la paz sin comprobar que la guerra sigue (AccessorIsAtWar): una paz sin guerra rompe el juego'
+M_PEACENOWAR = ('ofrece la paz sin comprobar que la guerra sigue (AccessorIsAtWar): sin guerra el tratado no encuentra la guerra '
+                '(«GetWar unable to find war -1») y la elección falla')
+M_CHOICEREF = 'nombra una elección que la decisión no tiene (el evento nunca se cumple o nunca se detiene):'
+M_REPEATED = 'el evento se repite a propósito, pero este efecto no se puede repetir sin problemas (guerra, traspaso, independencia…):'
 M_PEACEBACK = ('traspasa regiones al país que acaba de firmar la paz (ActFormSeparatePeaceConcessions): la paz ya le devuelve las '
                'regiones, así que esta transferencia falla, la elección no se ejecuta y la ventana no se puede cerrar. Quita la transferencia:')
 M_OWNER = ('traspasa una región sin comprobar quién la posee o controla (nOwnerID/nControllerID): si ya es del país que la recibe, '
@@ -100,18 +122,28 @@ M_BADNUM = 'tiene un valor que no es un número entero:'
 M_WARNOALLY = 'la guerra inicial nombra una alianza que no existe:'
 M_WARLONE = ('el juego borra esta guerra al cargar: un país de la guerra está en una alianza y la guerra no la nombra. '
              'Pon esa alianza en su bando (atacante o defensor):')
+M_PATH = 'una variable usa una propiedad que su tipo no tiene: el juego no carga el escenario. Revisa el nombre:'
+TYPED = re.compile(r'\{Object:(?:Single|Variable):(\w+)\}(?:\w+\.)*?scratch\.\w+\.(\w+)')   # first step after a typed variable
+ISA = re.compile(r'\binput ISA (\w+)')
+INPUT = re.compile(r'\binput\.(\w+)')
+
+
+def _name(v):
+    """«{bool:Single}scratch.x» -> «scratch.x»: the game fills «{bool}scratch.bIsPending» and reads «{bool:Single}…» (sharedData.xml)."""
+    return v.split('}', 1)[1]
 
 
 def _vars(el):
+    """Variables read, by name (a {…:PlayEvent} one is filled by the game)."""
     out = set()
     for p in el.iter('property'):
         for a in ('value', 'inheritFrom'):
-            out |= set(VAR.findall(p.get(a) or ''))
+            out |= {_name(v) for v in VAR.findall(p.get(a) or '') if ':PlayEvent' not in v}
     return out
 
 
 def _defined(el):
-    return {VAR.match(p.get('value')).group(0) for p in el.iter('property')
+    return {_name(VAR.match(p.get('value')).group(0)) for p in el.iter('property')
             if p.get('name') in ('pathOutput', 'pathSingleObject', 'pathManyObjects') and p.get('value') and VAR.match(p.get('value'))}
 
 
@@ -176,6 +208,7 @@ def lint(s, prefix=''):
     out = []
     countries = set(s.countries())
     regions = {P(r, 'strName') for r in s.regions()}
+    kv = EV.known_values(s)
     evs = list(s.all_types(EV.EVENT_TYPES))
     by_label = {}
     for e in evs:
@@ -184,6 +217,8 @@ def lint(s, prefix=''):
     decisions = {P(e, 'strTypeLabel') for e in evs if e.get('type') == 'PlayerDecisionDef'} | defaults
     triggered = {P(e, 'strTypeToTrigger') for e in evs if e.get('type') == 'PlayerDecisionTrigPlayEvent'} | defaults
     scripted = {P(e, 'strTypeLabel') for e in evs if e.get('type') == 'ScriptedEventDef'} | defaults
+    choices_of = {P(e, 'strTypeLabel'): {P(c, 'strLabel') for c in objs(e) if c.get('name') == 'objChoiceDefs'}
+                  for e in evs if e.get('type') == 'PlayerDecisionDef'}
     triggers_of = {}
     waiters = {}
     for e in evs:
@@ -200,6 +235,9 @@ def lint(s, prefix=''):
         while todo:
             l = todo.pop()
             heard = [m.group(1) for tr in triggers_of.get(l, []) for m in [re.search(r"strTypeLabel == '([^']+)'", _texts(tr))] if m]
+            # a window opened by a war declaration has no scripted event: its triggers' conditions are the guards
+            war = [tr for tr in triggers_of.get(l, []) if (P(tr, 'otPlayEventType') or '').startswith('PlayEventWarDeclare')]
+            out += [tr for tr in war if tr not in out]
             for x in waiters.get(l, []) + [x for h in heard for x in by_label.get(h, [])]:
                 xl = P(x, 'strTypeLabel')
                 if x not in out:
@@ -231,12 +269,18 @@ def lint(s, prefix=''):
         known = set().union(*[_defined(x) for x in chain])
         if '{{' in txt or '}}' in txt:
             add('error', M_BRACES)
+        bad = sorted({m.group(0) for x in e.iter('property') if x.get('name') == 'expRession'
+                      for m in re.finditer(r'scratch\.[A-Za-z0-9]*_\w*', x.get('value') or '')})
+        if bad:
+            add('error', '%s %s' % (M_UNDERSCORE, ', '.join(bad)))
         for v in sorted(_vars(e) - known):
-            if not v.endswith(BUILTIN_VARS) and ':PlayEvent' not in v:
+            if not v.endswith(BUILTIN_VARS):
                 add('error', '%s %s' % (M_VAR, v))
+        # a ScenarioDefaults event naming a missing country is dropped by the game at load (ValidateDefs): nothing to fix
+        nocountry = 'warning' if lab in defaults else 'error'
         # once per country: strPlayer usually repeats strFromCountry on the same action
         for v in sorted({p.get('value') for p in e.iter('property') if p.get('value') and p.get('name') in COUNTRY_PROPS} - set(countries)):
-            add('error', '%s %s' % (M_COUNTRY, v))
+            add(nocountry, '%s %s' % (M_COUNTRY, v))
         for o in e.iter('object'):
             ot = o.get('type') or ''
             if ot == 'AccessorGetRegion' and P(o, 'strName') and P(o, 'strName') not in regions:
@@ -245,12 +289,38 @@ def lint(s, prefix=''):
             if ot == 'ActDevCreateUnits' and (rp is None or rp.get('value') is not None) and (P(o, 'strRegionName') or '') not in regions:
                 add('error', '%s %s' % (M_REGION, P(o, 'strRegionName') or '""'))
             if ot == 'PlayerGenNames' and P(o, 'strName') not in countries:
-                add('error', '%s %s' % (M_TO, P(o, 'strName')))
-            if ot.startswith('ActDev') and ot != 'ActDevCreateUnits':
-                add('error', '%s %s' % (M_DEV, ot))
+                add(nocountry, '%s %s' % (M_TO, P(o, 'strName')))
+            if ot.startswith('ActDev') and ot not in DEV_OK:
+                add('warning' if ot in DEV_WARN else 'error', '%s %s' % (M_DEVPEACE if 'Peace' in ot else M_DEV, ot))
+            # a choice label a trigger stops on, or a «Después de…» waits for: it must be one of that decision's choices
+            ref = ((P(o, 'strDecisionType'), P(o, 'strChoiceLabel')) if ot in ANSWERED else
+                   (P(o, 'strTypeLabel'), P(o, 'strChoiceSelected')) if ot == 'PlayerDecisionRef' else (None, None))
+            if ref[1] and ref[0] in choices_of and ref[1] not in choices_of[ref[0]]:
+                add('error', '%s %s (%s)' % (M_CHOICEREF, ref[1], ref[0]))
+            # values the game looks up by name: unknown, the choice fails and the window can't be closed (turn freeze)
+            lit = lambda n: P(o, n) if P(o, n) and '{' not in P(o, n) else None
+            for types, field, key, msg in VALUE_CHECKS:
+                if ot in types and lit(field) and kv[key] and lit(field) not in kv[key]:
+                    add(nocountry, '%s %s' % (msg, lit(field)))
+            if ot == 'ActDevCreateUnits' and lit('nNumUnits') and not (lit('nNumUnits').lstrip('-').isdigit() and int(lit('nNumUnits')) >= 1):
+                add(nocountry, '%s %s' % (M_NUNITS, lit('nNumUnits')))
+            for rf, cf in (('strRegion', 'strCity'), ('strRegionName', 'strCityName')):
+                if ot in ('ActSetNewCapital', 'AccessorGetCity') and lit(rf) and lit(cf):
+                    if lit(rf) not in regions:
+                        add('error', '%s %s' % (M_REGION, lit(rf)))
+                    elif kv['cities'] and lit(cf) not in kv['cities'].get(lit(rf), ()):
+                        add(nocountry, '%s %s (%s)' % (M_CITY, lit(cf), lit(rf)))
         for d in DATE.findall(txt):
             if not re.fullmatch(r'\d\d/\d\d/\d{4}', d):
                 add('error', '%s %s' % (M_DATE, d))
+            else:
+                try:
+                    EV.check_date(d)
+                except ValueError:
+                    add('error', '%s %s' % (M_BADDATE, d))
+        for n in re.findall(r'nRandomRoll LTE (-?\d+)', txt):
+            if int(n) < 1:
+                add('error', '%s %s' % (M_CHANCE, n))
         if t == 'PlayerDecisionTrigPlayEvent':
             if P(e, 'strTypeToTrigger') not in decisions:
                 add('error', '%s %s' % (M_TRIG, P(e, 'strTypeToTrigger')))
@@ -265,7 +335,7 @@ def lint(s, prefix=''):
             own = _defined(e).union(*[_defined(x) for x in triggers_of.get(lab, [])])
             used = set().union(*[_vars(c) for c in objs(e) if c.get('name') == 'objChoiceDefs'] or [set()])
             for v in sorted(used - own):
-                if v in known and not v.endswith(BUILTIN_VARS) and ':PlayEvent' not in v:
+                if v in known and not v.endswith(BUILTIN_VARS):
                     add('error', '%s %s' % (M_DECVAR, v))
             if lab not in triggered:
                 add('error', M_ORPHAN)
@@ -284,20 +354,29 @@ def lint(s, prefix=''):
             tt = te.get('type') if te is not None else None
             if tt is None:
                 add('error', M_NOTRIG)
-            if tt == 'TriggerEvalUntilAnsweredPlayerDecision' and P(te, 'strDecisionType') not in decisions:
+            if tt in ANSWERED and P(te, 'strDecisionType') not in decisions:
                 add('error', '%s %s' % (M_WAITS, P(te, 'strDecisionType')))
             acts = {o.get('type') for o in e.iter('object') if (o.get('type') or '').startswith('Act')}
-            if tt == 'TriggerEvalRandomChance' and acts & REPEAT_BAD:
+            if EV.is_repeat(lab) and tt in ('TriggerEvalRandomChance',) + ANSWERED:
+                # repeats on purpose (editor «Repetir» or «Independencia en el turno N»): only warn about what can't repeat safely
+                if tt != 'TriggerEvalRandomChance':
+                    acts |= {o.get('type') for d in by_label.get(P(te, 'strDecisionType'), []) for o in d.iter('object') if (o.get('type') or '').startswith('Act')}
+                # «Independencia en el turno N» stops itself: its «<country> is not active» guard fails once the country exists
+                guarded = any((P(c, 'strDebugLabel') or '').endswith(' is not active') for c in objs(te) if c.get('name') == 'objConditions')
+                if acts & REPEAT_BAD and not guarded:
+                    add('warning', '%s %s' % (M_REPEATED, ', '.join(sorted(acts & REPEAT_BAD))))
+            elif tt == 'TriggerEvalRandomChance' and acts & REPEAT_BAD:
                 # «protect an ally» repeats by design: it reacts to another war (an at-war check that must be TRUE) and is
                 # guarded by «not already at war» (one that must be FALSE). A date war with only the guard re-declares after
                 # every peace, so it stays an error.
                 guarded = acts & REPEAT_BAD == {'ActProposeDeclareWar'} and _war_reaction([e] + pair)
                 add('warning' if guarded else 'error', '%s %s' % (M_REPEAT, ', '.join(sorted(acts & REPEAT_BAD))))
             gen = _gen(e)
-            if gen and gen[0] == 'PlayerGenAll' and tt == 'TriggerEvalUntilAnsweredPlayerDecision':
+            # a trigger that compares the running player's country picks who gets the window (vanilla GENERIC_ResearchBreakthrough)
+            if gen and gen[0] == 'PlayerGenAll' and tt in ANSWERED and 'scratch.objPlayer.objCountry.nCountryID' not in _texts(te):
                 add('warning', M_ALL)
             # a repeated label (M_DUP; Making Future's stray DisplayLibraries\sharedData*.xml) would cross-pair its copies
-            if gen and tt == 'TriggerEvalUntilAnsweredPlayerDecision' and len([x for x in by_label.get(lab, []) if x.get('type') == t]) == 1:
+            if gen and tt in ANSWERED and len([x for x in by_label.get(lab, []) if x.get('type') == t]) == 1:
                 # the event waits per player: a trigger opening the decision for other players leaves it unanswered (MOD_News_*: 9,356 copies by turn 150)
                 for g in sorted({_gen_txt(_gen(x)) for x in triggers_of.get(P(te, 'strDecisionType'), []) if _gen(x) and _gen(x) != gen}):
                     add('error', '%s %s ≠ %s' % (M_GENMISMATCH, _gen_txt(gen), g))
@@ -319,6 +398,8 @@ def lint(s, prefix=''):
                       or o.get('type') == 'AccessorSelectRandomObject' and src and src.group(0).split('}')[1] in sel):
                 sel.add(v)
         guarded = sel | {alias.get(v, v) for v in re.findall(r'(scratch\.[\w.]+?)' + own, chain_txt + ' '.join(_texts(x) for x in triggers_of.get(lab, [])))}
+        sibs = {c: [x for x in objs(p) if x.get('type') == 'CustomEffectDefActions'] for p in e.iter('object') for c in objs(p)
+                if c.get('type') == 'CustomEffectDefActions'}
         for ce in [o for o in e.iter('object') if o.get('type') == 'CustomEffectDefActions']:
             seq = [o.get('type') for o in objs(ce)]
             pi = [i for i, x in enumerate(seq) if x in PEACE]
@@ -326,19 +407,17 @@ def lint(s, prefix=''):
             if pi and ti and min(ti) < min(pi):
                 add('error', M_ORDER)
             if pi and not chain_war:
-                add('error', M_PEACE)
+                add('error', M_PEACE if {seq[i] for i in pi} - PEACE_OFFER else M_PEACENOWAR)
             unguarded = sorted({r for r in (_region(o, rnames) for o in objs(ce) if o.get('type') in TRANSFER) if r not in guarded})
             # a region from a play event (conquered/restored region, the game's GENERIC_*Liberate*) is guarded by the event itself
             for lv, rs in (('error', [r for r in unguarded if r in rnames.values()]), ('warning', [r for r in unguarded if r not in rnames.values()])):
                 if rs:
                     add(lv, '%s %s' % (M_OWNER, ', '.join(rs)))
             # a separate peace hands the source country its regions back: transferring them again to it fails («already controls it»)
-            back, src = set(), set()
-            for o in objs(ce):
-                if o.get('type') == 'ActFormSeparatePeaceConcessions':
-                    src.add(_country(o, ('nSourceCountryID', 'strPlayer')))
-                elif o.get('type') in TRANSFER and _country(o, ('nNewCountryID', 'strNewCountry', 'strCountry')) in src - {None}:
-                    back.add(_region(o, rnames))
+            # the peace may sit in a sibling block of the same choice (the editor writes one block per peace variant)
+            src = {_country(o, ('nSourceCountryID', 'strPlayer')) for x in sibs.get(ce, [ce]) for o in objs(x)
+                   if o.get('type') in ('ActFormSeparatePeaceConcessions', 'ActFormAlliancePeaceConcessions')} - {None}
+            back = {_region(o, rnames) for o in objs(ce) if o.get('type') in TRANSFER and _country(o, ('nNewCountryID', 'strNewCountry', 'strCountry')) in src}
             if back:
                 add('error', '%s %s' % (M_PEACEBACK, ', '.join(sorted(back))))
             if 'ActCancelDefensePact' in seq and not any(o.get('type') in ('AccessorIsAllied', 'AccessorIsInAlliance') for x in [e] + pair for o in x.iter('object')):
@@ -346,8 +425,13 @@ def lint(s, prefix=''):
             if 'ActProposeDeclareWar' in seq and not chain_war:
                 add('warning', M_WAR)
         if t != 'PlayerDecisionTrigPlayEvent':
+            # a rule «R owns/controls X» (region.nOwnerID == X.nCountryID) only holds when X exists; «!=», an OR or a
+            # selection's expWhere (GENERIC_USSRNearDefeat) guarantee nothing
+            rules = ' '.join(x for x in (P(o, 'expRession') or '' for o in e.iter('object') if o.get('type') == 'RuleDefExpression') if ' OR ' not in x)
             for v in sorted(set(re.findall(r'scratch\.objCountry(\w+)\.nCountryID', txt))):
-                if v != 'Player' and 'exists({Object:Single:Country}scratch.objCountry%s)' % v not in txt:
+                cv = r'\{[^}]*\}scratch\.objCountry%s\.nCountryID' % v
+                owns = re.search(r'\.n(?:Owner|Controller)ID == %s|%s == [^ ]*\.n(?:Owner|Controller)ID\b' % (cv, cv), rules)
+                if v != 'Player' and not owns and 'exists({Object:Single:Country}scratch.objCountry%s)' % v not in txt:
                     add('warning', '%s %s' % (M_EXISTS, v))
     return out
 
@@ -421,6 +505,28 @@ def lint_types(s, prefix=''):
                 n = c.get('name')
                 if n and allowed and n not in allowed:
                     out.append(('error', lab, '%s %s.%s' % (M_FIELD, t, n), e))
+    return out
+
+
+def lint_paths(s, prefix=''):
+    """«{Object:Single:Unit}scratch.x.nGOID» or «input ISA Unit AND input.nGOID»: the game refuses to load the scenario when the
+    property right after a typed variable is not on that type. Only that first step is checked (later steps need each property's type)."""
+    out = []
+    defs = _game_defs()
+    for e in s.all_types(EV.EVENT_TYPES):
+        lab = P(e, 'strTypeLabel') or ''
+        if not lab.startswith(prefix):
+            continue
+        bad = set()
+        for p in e.iter('property'):
+            for v in (p.get('value'), p.get('inheritFrom')):
+                hits = TYPED.findall(v or '')
+                isa = sorted(set(ISA.findall(v or '')))
+                if len(isa) == 1:      # «input ISA A OR input ISA B»: input.x may belong to either, skip
+                    hits += [(isa[0], n) for n in INPUT.findall(v)]
+                bad |= {'%s.%s' % h for h in hits if h[0] in defs and h[1] not in _props_of(defs, h[0])}
+        for b in sorted(bad):
+            out.append(('error', lab, '%s %s' % (M_PATH, b), e))
     return out
 
 
@@ -574,16 +680,29 @@ def issues(s, prefix=''):
     """All checks in the editor's validation format."""
     st = s.s
     return [dict({'level': x[0], 'msg': '%s: %s' % (x[1], x[2]), 'id': st.eid(x[3]), 'cat': 'event'}, **({'fix': x[4]} if len(x) > 4 and x[4] else {}))
-            for x in lint(s, prefix) + lint_types(s, prefix) + lint_players(s) + lint_wars(s) + lint_ai(s, prefix)]
+            for x in lint(s, prefix) + lint_types(s, prefix) + lint_paths(s, prefix) + lint_players(s) + lint_wars(s) + lint_ai(s, prefix)]
 
 
 if __name__ == '__main__':
+    if len([a for a in sys.argv[1:] if not a.startswith('-')]) < 1 + ('--prefix' in sys.argv) or {'-h', '--help'} & set(sys.argv):
+        print('usage: python event_lint.py "<scenario name>" [--prefix MOD_] [--gold]')
+        sys.exit(2)
     import gamepaths
     gamepaths.select('gold' if '--gold' in sys.argv else 'mh1', remember=False)    # a CLI check keeps the editor's game choice
     import editor_server as E
-    pre = sys.argv[sys.argv.index('--prefix') + 1] if '--prefix' in sys.argv else ''
-    args = [a for a in sys.argv[1:] if not a.startswith('--') and a != pre]
-    res = issues(E.scenario(args[0]), pre)
+    ip = sys.argv.index('--prefix') + 1 if '--prefix' in sys.argv else 0
+    pre = sys.argv[ip] if ip else ''
+    # drop the prefix value by position: a scenario may share its name (event_lint.py MOD --prefix MOD)
+    args = [a for k, a in enumerate(sys.argv) if k and k != ip and not a.startswith('--')]
+    try:
+        scen = E.scenario(args[0])
+    except ValueError as e:      # malformed XML the game loads: show the Spanish message, not a traceback
+        print(e, file=sys.stderr)
+        sys.exit(2)
+    except FileNotFoundError:    # unknown scenario: exit 2 like bad usage, not 1 (= lint errors)
+        print('escenario no encontrado: %s' % args[0], file=sys.stderr)
+        sys.exit(2)
+    res = issues(scen, pre)
     for i in res:
         print('%-7s %s' % (i['level'].upper(), i['msg']))
     print('%d errors, %d warnings' % (sum(1 for i in res if i['level'] == 'error'), sum(1 for i in res if i['level'] != 'error')))

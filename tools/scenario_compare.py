@@ -77,8 +77,21 @@ def _force_key(g, k):
     return '%s|%s|%s|%d' % (g.get('type'), prop(g, 'strOwner'), prop(g, 'strName'), k)
 
 
-def _event_key(e):
-    return '%s|%s' % (e.get('type'), prop(e, 'strTypeLabel') or prop(e, 'strName') or '')
+def _plan_owner(s, e):
+    """Country owning a WarPlan (MEPlayerData > MEAIData > WarPlan), or None."""
+    p = s.s.parent.get(e)
+    while p is not None and p.get('type') != 'MEPlayerData':
+        p = s.s.parent.get(p)
+    return prop(p, 'strOwner') if p is not None else None
+
+
+def _event_label(s, e):
+    n = prop(e, 'strTypeLabel') or prop(e, 'strName') or ''
+    return '%s: %s' % (_plan_owner(s, e), n) if e.get('type') == 'WarPlan' else n
+
+
+def _event_key(s, e):
+    return '%s|%s' % (e.get('type'), _event_label(s, e))
 
 
 def _forces(s):
@@ -158,11 +171,11 @@ def diff(tgt, src):
         forces.append(row)
     out['forces'] = forces
     # eventos
-    tev = {_event_key(e) for e in tgt.all_types(EVENT_TYPES)}
-    out['events'] = [{'key': _event_key(e), 'type': e.get('type'), 'label': P(e, 'strTypeLabel') or P(e, 'strName') or '',
-                      'file': os.path.basename(src.s.doc_of[e]), 'status': 'igual' if _event_key(e) in tev else 'nueva'}
+    tev = {_event_key(tgt, e) for e in tgt.all_types(EVENT_TYPES)}
+    out['events'] = [{'key': _event_key(src, e), 'type': e.get('type'), 'label': _event_label(src, e),
+                      'file': os.path.basename(src.s.doc_of[e]), 'status': 'igual' if _event_key(src, e) in tev else 'nueva'}
                      for e in src.all_types(EVENT_TYPES)]
-    out['events_only_target'] = sorted(k for k in tev - {_event_key(e) for e in src.all_types(EVENT_TYPES)})
+    out['events_only_target'] = sorted(k for k in tev - {_event_key(src, e) for e in src.all_types(EVENT_TYPES)})
     # regions and owners
     tl = {P(r, 'strName'): r for r in tgt.regions(sea=False)}
     sl = {P(r, 'strName'): r for r in src.regions(sea=False)}
@@ -294,29 +307,44 @@ def transfer(tgt, src, items):
             n += 1
         if n:
             notes.append('%d fuerza(s) militar(es) copiadas' % n)
-    # events: to the target's sharedDataEvents.xml
+    # events: to the target's sharedDataEvents.xml; WarPlans to their owner's MEAIData (player<Country>.xml)
     want = set(items.get('events') or [])
     if want:
-        have = {_event_key(e) for e in tgt.all_types(EVENT_TYPES)}
-        path, extra = sc._events_doc(tgt)
-        notes += extra
-        root = st.docs[path].getroot()
-        shared = next((o for o in root.iter('object') if o.get('type') == 'MESharedData'), root)
-        n = 0
+        have = {_event_key(tgt, e) for e in tgt.all_types(EVENT_TYPES)}
+        path = shared = None
+        n = nplans = 0
         for e in src.all_types(EVENT_TYPES):
-            k = _event_key(e)
+            k = _event_key(src, e)
             if k not in want:
                 continue
             if k in have:
                 skipped.append('evento %s: ya existe' % k.split('|', 1)[1])
                 continue
             el = copy.deepcopy(e)
-            st.attach(el, shared, path=path)
+            if e.get('type') == 'WarPlan':
+                owner = _plan_owner(src, e)
+                pd = next((p for p in tgt.all('MEPlayerData') if P(p, 'strOwner') == owner), None)
+                ai = next((o for o in objs(pd) if o.get('type') == 'MEAIData'), None) if pd is not None else None
+                if ai is None:
+                    skipped.append('plan de guerra %s: %s no tiene datos de IA en el destino' % (k.split('|', 1)[1], owner))
+                    continue
+                last = [i for i, x in enumerate(list(ai)) if x.get('type') == 'WarPlan']
+                st.attach(el, ai, path=st.doc_of[ai], index=(last[-1] + 1) if last else None)
+                nplans += 1
+            else:
+                if path is None:
+                    path, extra = sc._events_doc(tgt)
+                    notes += extra
+                    root = st.docs[path].getroot()
+                    shared = next((o for o in root.iter('object') if o.get('type') == 'MESharedData'), root)
+                st.attach(el, shared, path=path)
+                n += 1
             have.add(k)
             nstr += _copy_strings(tgt, src, el, notes)
-            n += 1
         if n:
             notes.append('%d evento(s) copiados a sharedDataEvents.xml' % n)
+        if nplans:
+            notes.append('%d plan(es) de guerra copiados al archivo de su país' % nplans)
     # region owner / controller (moves the region to the country's file, as in the editor)
     want = set(items.get('regions') or [])
     if want:

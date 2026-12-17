@@ -2,11 +2,10 @@
 
 One line per event: startup, each /api request (method, route, status, duration and a short summary of the content: names,
 regions, how many items; never whole geometries), each exception with its traceback and what the pages send (JavaScript
-errors, error notices and the user's steps). Rotates at ~2 MB and keeps 1 previous. Keys, tokens and AI settings are masked.
+errors, error notices and the user's steps). Rotated at startup when over ~2 MB, keeping 1 previous. Keys, tokens and AI settings are masked.
 """
 import json
 import logging
-import logging.handlers
 import os
 import platform
 import re
@@ -14,12 +13,49 @@ import sys
 import time
 import traceback
 
-MAX_BYTES, BACKUPS = 2 * 1024 * 1024, 1
+MAX_BYTES = 2 * 1024 * 1024
 LOGGER = logging.getLogger('mheditor.diag')
 PATH = [None]
 SECRET_KEY = re.compile(r'key|token|secret|password|passwd|auth|cookie', re.I)
 SECRET_VAL = re.compile(r'(sk-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{20,}|(?:key|token|secret|password)\s*[=:]\s*\S+)', re.I)
 SKIP_PATHS = ('/api/tile', '/api/progress', '/api/log')          # very frequent and uninteresting (map tiles, progress bar)
+
+
+def _lock(f, on):
+    if os.name == 'nt':
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK if on else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX if on else fcntl.LOCK_UN)
+
+
+class SharedFileHandler(logging.FileHandler):
+    """Append handler safe across processes: several editors share MHEditor.log and Windows O_APPEND is a seek + write, not
+    atomic, so their lines overwrote each other. Each write holds a lock on MHEditor.log.lock."""
+    lockf = None
+
+    def emit(self, record):
+        try:
+            if self.lockf is None:
+                self.lockf = open(self.baseFilename + '.lock', 'a+b')
+            _lock(self.lockf, True)
+        except OSError:
+            return super().emit(record)     # no lock (timeout, read-only folder): write anyway, a line beats none
+        try:
+            super().emit(record)
+        finally:
+            try:
+                _lock(self.lockf, False)
+            except OSError:
+                pass
+
+    def close(self):
+        if self.lockf is not None:
+            self.lockf.close()
+            self.lockf = None
+        super().close()
 
 
 def start(root, info):
@@ -29,7 +65,14 @@ def start(root, info):
     PATH[0] = os.path.join(root, 'MHEditor.log')
     try:
         os.makedirs(root, exist_ok=True)
-        h = logging.handlers.RotatingFileHandler(PATH[0], maxBytes=MAX_BYTES, backupCount=BACKUPS, encoding='utf-8', delay=True)
+        # rotates only here, at startup: several editors (MH1 + Gold, a second port) share the file, and renaming it while
+        # another one writes failed (WinError 32 on every request) or lost lines. If it is in use, it is rotated next time.
+        if os.path.exists(PATH[0]) and os.path.getsize(PATH[0]) > MAX_BYTES:
+            try:
+                os.replace(PATH[0], PATH[0] + '.1')
+            except OSError:
+                pass
+        h = SharedFileHandler(PATH[0], encoding='utf-8', delay=True)
     except OSError:
         PATH[0] = None
         return None

@@ -1,6 +1,6 @@
 # MCP server: AI clients use the editor directly
 
-MHEditor 4.2 includes a **Model Context Protocol** (MCP) server. An MCP client (Claude Desktop, Claude Code, Cursor, VS Code,
+MHEditor 4.4 includes a **Model Context Protocol** (MCP) server. An MCP client (Claude Desktop, Claude Code, Cursor, VS Code,
 Cline, Windsurf...) starts it and calls its tools: validate a scenario, lint and repair events (strPlayer), apply Validate's
 automatic fixes, adapt a scenario to a regionpack, save to a new folder, convert scenarios MH1 <-> Gold, port regionpacks,
 check a conversion, read scenario files and analyse the game log. It runs the editor's own code in its own process: no
@@ -20,7 +20,7 @@ no stderr (the windowed exe).
 |---|---|
 | `--juego mh1\|gold` | game to start with (default: the game last chosen in the editor, or the installed one) |
 | `--espera S` | seconds a call may take before it answers as a job (default 40); lower it for a client with a short timeout |
-| `--escenarios DIR` | (tests) scenario folder instead of the game's |
+| `--escenarios DIR` | (tests) scenario folder instead of the game's; scenario backups go to `DIR\_respaldo`. It does not move the log: the MCP server writes no `MHEditor.log` (unlike `editor_server.py --escenarios`); its log stays on stderr or `<data folder>\logs\mcp.log` |
 | `--salida DIR` | (tests) root for converted scenarios instead of the target game's scenarios folder |
 
 Environment: `MH_ROOT` = data folder (projects, logs, backups); `MH_PORT` = port of the GUI editor if it is not 8765 (the
@@ -74,7 +74,7 @@ changes); `list_scenarios` and `list_regionpacks` only read and do not switch. S
 | `validate_scenario` | scenario, *game, object_id, offset, max_issues* (100, at most 300) | the editor's Validate: `list_id`, errors, warnings, `more`, `next_offset`, issues `{index, level, msg, id, fix_kind, choices}` | no |
 | `lint_events` | scenario, *game, prefix, offset, max_issues* | event/AI checks only (strPlayer, types, AI region lists, wars, AI percents); same format and `list_id` | no |
 | `apply_fix` | scenario, list_id, issue, *game, choice* (0), *new_region, offset, max_issues* (50) | the fix button of issue `issue` of list `list_id`; returns notes, unsaved files and the renumbered list with a new `list_id` | memory |
-| `pack_sync` | scenario, pack, *game, apply* (false), *switch* (true), *pop_mode* (`area`/`ref`/`ref_abs`), *offset, max_items* (50, at most 100) | Adapt to a regionpack: the plan (regions to add/remove, paged) or, with `apply`, applies it | memory |
+| `pack_sync` | scenario, pack, *game, apply* (false), *switch* (true), *pop_mode* (`area`/`ref`/`ref_abs`), *offset, max_items* (50, at most 100) | Adapt to a regionpack: the plan (regions to add, remove and rename «X → Y (renombrada)», renames applied first and keeping their data; paged, with `add_count` / `remove_count` / `renamed_count`) or, with `apply`, applies it | memory |
 | `save_scenario` | scenario, mode (`new`/`in_place`/`discard`), *game, new_name, confirm, ignore_pack, defaults_mode* (`defaults`) | writes or drops the in-memory changes | yes |
 | `convert_scenario` | scenario, *game* (source), *to, out_name, regionpack* (`auto`/`nuevo`/`no`), *infra* (`auto`/`si`/`no`), *colors, units_only, complete_new, remove_partisan_event, skip_images* | MH1 <-> Gold into a NEW folder of the target game, then the converter's self-check | new folder |
 | `check_conversion` | scenario, *game, source_game, source_scenario* | read-only load check of a scenario for a game (`convert_scenario.py --comprobar`) | no |

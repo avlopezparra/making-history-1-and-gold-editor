@@ -77,12 +77,20 @@ def _palette(c0, c1):
     return _W[None, :, None] * p0[:, None] + (1 - _W[None, :, None]) * p1[:, None]
 
 
+_PROJ_CODE = np.array([1, 3, 2, 0])                     # rint(3t), t = weight of c0 -> BC1 index code
+
+
 def _fit(px, e0, e1):
+    """The 4 palette colours lie on the c1->c0 segment, so the nearest one is found by projecting onto it
+    (same result as the 4-colour distance search, without the N x 16 x 4 x 3 array)."""
     c0, c1 = _to565(e0), _to565(e1)
     pal = _palette(c0, c1)
-    d = ((px[:, :, None, :] - pal[:, None]) ** 2).sum(-1)
-    idx = d.argmin(-1)
-    return c0, c1, idx, np.take_along_axis(d, idx[..., None], -1).sum((1, 2))
+    p0, p1 = pal[:, 0], pal[:, 1]
+    dv = p0 - p1
+    t = np.einsum('nki,ni->nk', px - p1[:, None], dv) / np.maximum((dv * dv).sum(1), 1e-9)[:, None]
+    idx = _PROJ_CODE[np.clip(np.rint(3 * t), 0, 3).astype(np.intp)]
+    q = np.take_along_axis(pal, idx[..., None], 1)
+    return c0, c1, idx, ((px - q) ** 2).sum((1, 2))
 
 
 def _color_blocks(px):

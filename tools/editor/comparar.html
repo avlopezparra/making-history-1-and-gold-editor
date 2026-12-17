@@ -18,6 +18,7 @@
   .sec { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:0 0 10px; background:var(--panel); }
   .sec h3 { margin:0 0 6px; font-size:13.5px; }
   .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0; }
+  .row > label { max-width:100%; }   /* long scenario names: the select shrinks instead of widening the page */
   .muted { color:var(--muted); font-size:12.5px; }
   .btn { border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:6px; padding:4px 10px; cursor:pointer; }
   .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
@@ -57,7 +58,7 @@
 
 <div class="page" id="p-save">
   <div class="sec">
-    <div class="row"><label>Partida <select id="sv" style="min-width:320px"></select></label>
+    <div class="row"><label>Partida <select id="sv" style="min-width:min(320px, 100%)"></select></label>
       <label>Escenario base <select id="sbase"></select></label>
       <button class="btn primary" id="sgo">Analizar</button></div>
     <div class="muted" id="sroot"></div>
@@ -134,7 +135,7 @@ async function transfer(kind) {
   const r = await api('/api/cmp/transfer', {target: $('#tgt').value, source: $('#src').value, items: {[kind]: keys}});
   if (r.error) return note('#msg', r.error, true);
   await compare();
-  note('#msg', [...r.notes, ...r.skipped.map(s => T('omitido: ') + s)].join('\n') || T('Nada que traspasar'), false);
+  note('#msg', mhNotes([...r.notes, ...r.skipped.map(s => T('omitido: ') + s)], '\n') || T('Nada que traspasar'), false);
 }
 $('#go').onclick = compare;
 $('#save').onclick = async () => {
@@ -182,7 +183,7 @@ ${k.missing.length ? T('Regiones de la partida que el mapa ya no tiene: ') + k.m
     const c = await api('/api/save/create', {scenario: $('#sbase').value, path: $('#sv').value, new_name: name,
       owners: $('#o1').checked, ipus: $('#o2').checked, forces: $('#o3').checked, adapt: $('#o4').checked});
     if (c.error) return note('#smsg', c.error, true);
-    note('#smsg', T('Escenario creado: ') + c.scenario + '\n' + c.notes.join('\n'));
+    note('#smsg', T('Escenario creado: ') + c.scenario + '\n' + mhNotes(c.notes, '\n'));
   };
 }
 $('#sgo').onclick = analyze;

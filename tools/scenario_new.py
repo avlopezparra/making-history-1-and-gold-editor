@@ -10,7 +10,7 @@ No images: Button.tga, ButtonOver.tga, Title.tga and flags are not created (done
 import os
 import re
 import shutil
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 import scenario_core as sc
 from scenario_core import prop, objs
@@ -57,17 +57,37 @@ def pick_template(root=None):
 def check_name(name, root=None):
     root = root or sc.SCEN_ROOT
     name = (name or '').strip()
-    if not name or BAD_FILE.search(name):
-        raise ValueError('el escenario necesita un nombre válido (sin \\ / : * ? " < > |)')
+    # Windows drops trailing dots from folder names: the folder and strName would differ
+    # reserved device names (NUL, CON, COM1…) are not real folders on Windows: os.path.exists('…\\NUL') is True
+    if not name or BAD_FILE.search(name) or name.strip('. ') != name or re.fullmatch(r'(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?', name):
+        raise ValueError('el escenario necesita un nombre válido (sin \\ / : * ? " < > | ni puntos al principio o al final)')
     if os.path.isdir(root) and any(d.lower() == name.lower() for d in os.listdir(root)):
         raise ValueError('ya existe el escenario %s' % name)
     return name
 
 
-def create_scenario(name, pack, template=None, display=None, description=None, year=1936, month=1, day=1, turns=480):
+def _project_packs():
+    """New regionpacks that exist only as a map-editor project (not yet «Instalar»): the running editor server's list."""
+    import sys
+    for mod in ('editor_server', '__main__'):
+        f = getattr(sys.modules.get(mod), 'all_packs', None)
+        if f:
+            try:
+                return f()
+            except Exception:       # server not set up (no --proyecto yet): no project-only packs known
+                return []
+    return []
+
+
+def create_scenario(name, pack,template=None, display=None, description=None, year=1936, month=1, day=1, turns=480):
     """Creates the empty scenario folder (no nations or regions) using regionpack 'pack'. Does not touch the map."""
+    import editor_core
     root = sc.SCEN_ROOT
     name = check_name(name, root)
+    if not (pack or '').strip():
+        raise ValueError('el escenario necesita un regionpack: elige uno')
+    if not os.path.isfile(os.path.join(editor_core.MAPS, pack, 'xml', 'regions.bin')) and pack not in _project_packs():
+        raise ValueError('no existe el regionpack %s (ni instalado en el juego ni como proyecto del editor de regiones)' % pack)
     # no template chosen: the editor's own (editor/plantilla_escenario: scenario.xml, game/, ui/) and the shared
     # data from ScenarioDefaults (always installed by the game, MH1 and Gold): does not depend on any specific scenario
     own = not template
@@ -100,7 +120,7 @@ def create_scenario(name, pack, template=None, display=None, description=None, y
         t = open(os.path.join(src, 'scenario.xml'), encoding='utf-8', errors='replace', newline='').read()
         disp = display or name
         desc = description or ''
-        sub = lambda k, v, t: re.sub(r'(name="%s" value=")[^"]*(")' % k, lambda m: m.group(1) + quoteattr(v)[1:-1] + m.group(2), t, count=1)
+        sub = lambda k, v, t: re.sub(r'(name="%s" value=")[^"]*(")' % k, lambda m: m.group(1) + escape(v, {'"': '&quot;'}) + m.group(2), t, count=1)
         for k, v in (('strName', name), ('strDisplayName', disp), ('strDescription', desc), ('strVersion', '1.0'),
                      ('nStartYear', str(year)), ('nStartMonth', str(month)), ('nStartDay', str(day)),
                      ('dateStart', '%02d/%02d/%s' % (month, day, year)), ('nScenarioDuration', str(turns)),
@@ -285,10 +305,19 @@ def add_historic(s, nation, regions):
     import xml.etree.ElementTree as ET
     st = s.s
     h = next((h for h in s.all('HistoricCountry') if prop(h, 'strCountry') == nation), None)
+    tab = next(iter(s.all('HistoricCountryTable')), None)
+    if h is None and tab is None:
+        return ['AVISO: sharedDataHistoricCountries.xml no está en el escenario: sin país histórico para %s' % nation]
+    # same rule as scenario_layers.toggle_historic(shared=False): a list in a shared ScenarioDefaults file is not changed
+    # (the table may be the file root, which has no doc_of)
+    el = h if h is not None else tab
+    doc = st.doc_of.get(el) or next((p for p, t in st.docs.items() if t.getroot() is el), None)
+    if h is not None and all(r in {prop(k, 'strRegion') for k in objs(h)} for r in regions):
+        return []
+    if doc in set(getattr(s, 'external', [])):
+        return ['AVISO: %s no cambia como región histórica de %s: esa lista está en un archivo compartido de '
+                'ScenarioDefaults (la usan otros escenarios); guarda como escenario nuevo y cámbialo allí' % (', '.join(regions), nation)]
     if h is None:
-        tab = next(iter(s.all('HistoricCountryTable')), None)
-        if tab is None:
-            return ['AVISO: sharedDataHistoricCountries.xml no está en el escenario: sin país histórico para %s' % nation]
         h = ET.Element('object', {'type': 'HistoricCountry', 'name': 'objHistoricCountryList'})
         ET.SubElement(h, 'property', {'name': 'strCountry', 'value': nation})
         st.attach(h, tab)

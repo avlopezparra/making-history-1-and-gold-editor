@@ -340,10 +340,37 @@ def chat(system, messages, tools):
             errors.append('%s: %s' % (p['label'], m[:300]))
             continue
         r['provider'], r['model'] = prov, p['model']
+        r['calls'] = [dict(k, args=_args(k.get('args'))) for k in r.get('calls') or []]
         if errors:
             r['notes'] = errors
         return r
-    raise RuntimeError(' | '.join(errors) or 'sin proveedor')
+    raise ProviderError(' | '.join(errors) or 'sin proveedor')
+
+
+class ProviderError(RuntimeError):
+    """Every provider failed: str() keeps the raw details (for logs); .note is a short line for a game chat."""
+    def __init__(self, raw):
+        super().__init__(raw)
+        why = ('límite de uso' if re.search(r'HTTP 429|quota|rate.?limit|per day|en pausa', raw, re.I) else
+               'falta la clave o no es válida' if re.search(r'HTTP 40[13]|falta la clave', raw) else
+               'fallo o tiempo de espera')
+        self.note = 'El proveedor de IA no respondió (%s); repite el mensaje en un momento.' % why
+
+
+def _args(a):
+    """Tool-call arguments as a dict: some OpenAI-compatible models send them JSON-encoded twice (a string)."""
+    for _ in range(2):
+        if isinstance(a, str):
+            try:
+                a = json.loads(a)
+            except ValueError:
+                return {}
+    return a if isinstance(a, dict) else {}
+
+
+assert _args('"{\\"text\\": \\"hola\\"}"') == {'text': 'hola'} and _args('{"a": 1}') == {'a': 1}
+assert _args('x') == {} and _args(['a']) == {} and _args(None) == {}
+assert 'límite' in ProviderError('Groq: HTTP 429: slow down').note and 'clave' in ProviderError('X: HTTP 401').note
 
 
 def _anthropic(p, system, msgs, tools):
@@ -418,14 +445,9 @@ def _openai(p, system, msgs, tools):
     calls = []
     fc = msg.get('function_call')      # old format: one call per response, arguments already as an object
     if fc:
-        a = fc.get('arguments') or {}
-        calls.append({'id': 'f%d' % len(msgs), 'name': fc['name'], 'args': json.loads(a) if isinstance(a, str) else a})
+        calls.append({'id': 'f%d' % len(msgs), 'name': fc['name'], 'args': fc.get('arguments') or {}})   # chat() parses
     for k in msg.get('tool_calls') or []:
-        try:
-            a = json.loads(k['function'].get('arguments') or '{}')
-        except ValueError:
-            a = {}
-        calls.append({'id': k['id'], 'name': k['function']['name'], 'args': a})
+        calls.append({'id': k['id'], 'name': k['function']['name'], 'args': k['function'].get('arguments') or {}})
     return {'text': msg.get('content') or '', 'calls': calls}
 
 

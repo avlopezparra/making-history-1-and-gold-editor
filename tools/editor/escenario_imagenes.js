@@ -71,8 +71,10 @@
     const tab = S.tab, kind = S.mode === 'tab' ? ICON_TABS[tab] : null;
     const isNations = (S.mode === 'tab' && tab === 'nations') || layer;
     if (!isNations && !kind) return;
+    const view = () => [S.scen, S.mode, S.tab, S.mode === 'layer' && (document.getElementById('layer') || {}).value].join('|'), was = view();
     if (kind) await icons();
     const ns = isNations ? await nations() : null;
+    if (view() !== was) return;     // tab changed while loading: the list now holds other rows (renderList decorates it again)
     document.querySelectorAll('#list tbody tr[data-id]').forEach(tr => {
       const row = S.rows.find(r => String(r.id) === tr.dataset.id); const td = tr.firstElementChild;
       if (!row || !td || td.querySelector('img.mhico, .mhbad')) return;

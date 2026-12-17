@@ -5,7 +5,7 @@
 Leaves the editor project in making-history/editor_proyecto_MH2World2 (new regionpack not yet installed: in the region
 editor it appears under «Regionpack» and is installed with Instalar). Writes nothing to the game. If cut off, --resume continues where it left off.
 Regions the editor rejects (invalid outline) are retried with a lightened outline; those that still fail go to
-mh2/MH2World2_fallos.json.
+<project folder>/<NAME>_fallos.json (~/.mheditor/<NAME>_fallos.json while the project folder is inside the repository).
 """
 import argparse, json, os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -58,21 +58,22 @@ def build(a):
     P = editor_core.Project(FOLDER, os.path.join(FOLDER, '_respaldo'), pack=NAME)
     P.snapshot = lambda *x, **k: None       # without «Volver» snapshots (they only cost time and disk in a batch build)
     done = {r.name for r in P.m['regions']}           # already on the map (internal name)
-    ff = os.path.join(ROOT, 'mh2', NAME + '_fallos.json')
+    # with the project (output), never in the repository: a project inside it keeps it in ~/.mheditor (like ai_player/sp_chat)
+    inside = os.path.normcase(os.path.abspath(FOLDER)).startswith(os.path.normcase(os.path.abspath(ROOT)) + os.sep)
+    ff = os.path.join(os.path.expanduser('~'), '.mheditor') if inside else FOLDER
+    os.makedirs(ff, exist_ok=True)
+    ff = os.path.join(ff, NAME + '_fallos.json')
     prev_failed = json.load(open(ff)) if a.resume and not getattr(a, 'retry', False) and os.path.exists(ff) else []
     feats = json.load(open(SRC, encoding='utf-8'))['features']
     iname = lambda f: new_region.internal_name(mh2_plan.pretty(f['properties']['name']))
     todo = [f for f in feats if iname(f) not in done and f['properties']['name'] not in prev_failed]
     if a.limit:
         todo = todo[:a.limit]
-    cells = {}
-    for f in todo:
-        c = shape(f['geometry']).centroid
-        cells.setdefault((int(c.x // 10), int(c.y // 10)), []).append(f)
-    batches = []
-    for k in sorted(cells):
-        fs = cells[k]
-        batches += [fs[i:i + BATCH] for i in range(0, len(fs), BATCH)]
+    # neighbours together (10-degree cells in order), but full batches across cells: one batch per cell meant ~430 whole-map
+    # saves for 2270 outlines (most cells hold 1-5), each rewriting the map, repainting and re-checking it
+    cell = lambda f: (lambda c: (int(c.x // 10), int(c.y // 10)))(shape(f['geometry']).centroid)
+    todo.sort(key=cell)
+    batches = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
 
     def asg(f, simp, seen):
         g = prep(shape(f['geometry']), simp)
@@ -129,8 +130,6 @@ def build(a):
                     return
             failed.append(f['properties']['name'])
         attempt(items)
-        shutil.rmtree(P.history, ignore_errors=True)
-        os.makedirs(P.history, exist_ok=True)
         json.dump(failed, open(ff, 'w'))
         print('lote %d/%d | %d regiones | %d fallos | %.0f s' % (n + 1, len(batches), ok, len(failed), time.time() - t0), flush=True)
     print('listo: %d regiones, %d fallos, %d en el mapa' % (ok, len(failed), len(P.m['regions'])))

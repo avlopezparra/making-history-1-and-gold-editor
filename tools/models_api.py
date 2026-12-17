@@ -32,6 +32,8 @@ def _allowed(path):
              os.path.normcase(os.path.abspath(data))]
     if not any(p.startswith(r + os.sep) for r in roots) or not p.endswith('.nif'):
         raise ValueError('ruta no permitida: %s' % path)
+    if not os.path.isfile(path):
+        raise ValueError('no existe el .nif: %s' % os.path.normpath(path))
     return os.path.abspath(path)
 
 
@@ -51,8 +53,11 @@ def models(scen):
     r = sprite_scale.sprites(scen)
     rows = [x for x in r['sprites'] if x['file'] != 'World.xml']
     own = {x['name'] for x in rows if x['where'] == 'scenario'}
+    # a scenario Sprite whose own .nif was deleted: the game's model of the same Sprite as template to import again
+    game = {x['name']: x['nif'] for x in rows if x['where'] == 'game' and x['model'] != 'missing'}
     rows = [x for x in rows if x['where'] == 'scenario' or x['name'] not in own]   # the scenario's SpriteLib takes precedence
-    return {'models': [{k: x[k] for k in ('id', 'name', 'kind', 'where', 'model', 'model_label', 'own_tex', 'nif')} for x in rows]}
+    return {'models': [dict({k: x[k] for k in ('id', 'name', 'kind', 'where', 'model', 'model_label', 'own_tex', 'nif')},
+                            fallback=game.get(x['name']) if x['model'] == 'missing' else None) for x in rows]}
 
 
 def kf_for(path):
@@ -111,7 +116,27 @@ def _img(b64):
 
 
 def _safe(name):
-    return re.sub(r'[^\w\- ]+', '_', name).strip() or 'modelo'
+    """ASCII file stem (the ANSI game and the NIF's latin-1 strings), accents dropped, at most 64 characters (MAX_PATH)."""
+    import unicodedata
+    name = ''.join(c for c in unicodedata.normalize('NFKD', name) if not unicodedata.combining(c))
+    return re.sub(r'[^\w\- ]+', '_', name, flags=re.A).strip()[:64].strip() or 'modelo'
+
+
+def _custom_stem(s, el):
+    """Free Custom/<stem>.nif for el: another Sprite's model (same name ignoring case, or the same texture prefix
+    <stem with _ for spaces>_N.tga) is never overwritten; a numeric suffix is added instead."""
+    key = lambda x: x.replace(' ', '_').lower()
+    taken = set()
+    for e in s.all('Sprite', lambda f: f.startswith('SpriteLib') and f != 'SpriteLibraries.xml'):
+        f = (prop(e, 'fileName') or '').replace('\\', '/')
+        if e is not el and '/ui/art/3d/custom/' in f.lower():
+            taken.add(key(os.path.splitext(f.rsplit('/', 1)[-1])[0]))
+    base = nm = _safe(prop(el, 'strName') or '')
+    k = 1
+    while key(nm) in taken:
+        k += 1
+        nm = '%s_%d' % (base, k)
+    return nm
 
 
 def _write_to_scenario(s, sprite_id, n, src_path):
@@ -129,7 +154,7 @@ def _write_to_scenario(s, sprite_id, n, src_path):
         if el is None:      # own SpriteLib without this Sprite (e.g. MH1-made DisplayLibraries in Gold): the game's is added to it
             el = _add_game_sprite(s, game_el)
             notes.append('Sprite «%s» del juego añadido a %s' % (prop(el, 'strName'), os.path.basename(st.doc_of[el])))
-    nm = _safe(prop(el, 'strName'))
+    nm = _custom_stem(s, el)
     rel = 'ui/art/3D/Custom/%s.nif' % nm
     dst = os.path.join(s.dir, *rel.split('/'))
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -349,7 +374,7 @@ def blend_to_glb(raw):
     import tempfile
     exe = find_blender()
     if not exe:
-        raise ValueError('Para importar .blend hace falta Blender instalado (blender.org o Steam). '
+        raise N.UserError('Para importar .blend hace falta Blender instalado (blender.org o Steam). '
                          'También puedes exportar desde Blender a .glb (Archivo › Exportar › glTF 2.0) e importar ese .glb.')
     with tempfile.TemporaryDirectory() as d:
         src, dst = os.path.join(d, 'in.blend'), os.path.join(d, 'out.glb')
@@ -359,7 +384,7 @@ def blend_to_glb(raw):
                             '--', dst], capture_output=True, text=True, timeout=300,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if not os.path.exists(dst):
-            raise ValueError('Blender no pudo convertir el .blend: ' + (r.stderr or r.stdout)[-600:])
+            raise N.UserError('Blender no pudo convertir el .blend: ' + (r.stderr or r.stdout)[-600:])
         return open(dst, 'rb').read()
 
 
@@ -371,26 +396,33 @@ def import_model(s, p):
     ext = p.get('ext', 'glb').lower()
     # files chosen together with the model (.mtl, textures, .bin): {name: data URL}
     side = {k: base64.b64decode(v.split(',', 1)[-1]) for k, v in (p.get('extra') or {}).items()}
-    if ext == 'zip':       # the model and its side files inside: same as choosing them together
-        z = zipfile.ZipFile(io.BytesIO(raw))
-        side = {os.path.basename(k): z.read(k) for k in z.namelist() if not k.endswith('/')}
-        main = next((k for e in ('.glb', '.gltf', '.fbx', '.obj', '.nif') for k in side if k.lower().endswith(e)), None)
-        if not main:
-            raise ValueError('el .zip no tiene .glb, .gltf, .fbx, .obj ni .nif')
-        ext, raw = main.rsplit('.', 1)[1].lower(), side.pop(main)
-    axes = p.get('axes') or 'mh'
-    if ext in ('glb', 'gltf'):
-        meshes = M.load_gltf_meshes(raw, side)
-    elif ext == 'blend':
-        meshes = M.load_gltf_meshes(blend_to_glb(raw))
-    elif ext == 'obj':
-        meshes = M.load_obj_meshes(raw.decode('utf-8', 'replace'), side)
-    elif ext == 'nif':      # its external textures come from the files chosen with it (as next to the .nif)
-        meshes = M.load_nif_meshes(N.Nif.parse(raw), side, axes=axes)
-    elif ext == 'fbx':
-        meshes = M.load_fbx_meshes(raw, side, axes=axes)
-    else:
-        raise ValueError('formato no soportado: %s' % ext)
+    try:
+        if ext == 'zip':       # the model and its side files inside: same as choosing them together
+            z = zipfile.ZipFile(io.BytesIO(raw))
+            side = {os.path.basename(k): z.read(k) for k in z.namelist() if not k.endswith('/')}
+            main = next((k for e in ('.glb', '.gltf', '.fbx', '.obj', '.nif') for k in side if k.lower().endswith(e)), None)
+            if not main:
+                raise N.UserError('el .zip no tiene .glb, .gltf, .fbx, .obj ni .nif')
+            ext, raw = main.rsplit('.', 1)[1].lower(), side.pop(main)
+        axes = p.get('axes') or 'mh'
+        if ext in ('glb', 'gltf'):
+            meshes = M.load_gltf_meshes(raw, side)
+        elif ext == 'blend':
+            meshes = M.load_gltf_meshes(blend_to_glb(raw))
+        elif ext == 'obj':
+            meshes = M.load_obj_meshes(raw.decode('utf-8', 'replace'), side)
+        elif ext == 'nif':      # its external textures come from the files chosen with it (as next to the .nif)
+            meshes = M.load_nif_meshes(N.Nif.parse(raw), side, axes=axes)
+        elif ext == 'fbx':
+            meshes = M.load_fbx_meshes(raw, side, axes=axes)
+        else:
+            raise N.UserError('formato no soportado: %s' % ext)
+        if not meshes:
+            raise N.UserError('el .%s no tiene mallas' % ext)
+    except Exception as e:
+        if isinstance(e, N.UserError):     # a message about the chosen file, not a parser crash on a broken one
+            raise
+        raise ValueError('El archivo .%s está dañado o incompleto.' % ext) from e
     keep = tuple(p.get('keep') or M.KEEP_DEFAULT)
     r = M.import_meshes(n, meshes, keep=keep, target_size=float(p['target_size']) if p.get('target_size') else None, fit=p.get('fit', True),
                         default_parent=p.get('parent') or None)

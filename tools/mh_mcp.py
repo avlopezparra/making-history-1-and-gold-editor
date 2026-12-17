@@ -158,6 +158,16 @@ def _scen_dir(game, name):
     return _inside(root, name)
 
 
+def _saved(d, name):
+    """d, refused while the editor holds unsaved changes inside it: tools that read the folder on disk would miss them."""
+    base = os.path.normcase(os.path.realpath(d) + os.sep)       # _scen_dir gives a realpath; the Store keeps joined paths
+    dirty = sorted(os.path.basename(p) for p in scenario_core.STORE.dirty if os.path.normcase(os.path.realpath(p)).startswith(base))
+    if dirty:
+        raise ValueError('unsaved changes in %s (%s): save_scenario (mode new or in_place) or discard them first'
+                         % (name, ', '.join(dirty)))
+    return d
+
+
 def _names(root):
     return sorted(x for x in os.listdir(root) if os.path.exists(os.path.join(root, x, 'gamestate.xml'))) if os.path.isdir(root) else []
 
@@ -261,7 +271,8 @@ def _en(s):
 
 
 def _page(a, key, default, most=MAX_LIST):
-    return max(0, int(a.get('offset') or 0)), min(most, max(1, int(a.get(key) or default)))
+    n = a.get(key)       # 0 clamps to 1 like negatives, not to the default
+    return max(0, int(a.get('offset') or 0)), min(most, max(1, int(default if n is None else n)))
 
 
 def _show(issues, a, lid, note=None, default=100):
@@ -328,6 +339,11 @@ def t_scenario_summary(a):
 def t_validate(a):
     s, name = _scenario(a)
     oid = a.get('object_id')
+    if oid:
+        try:
+            s.s.get(oid)
+        except KeyError:
+            raise ValueError('object_id %s not found in %s' % (oid, name))
     issues, note = _issues(s, 'all', object_id=oid)
     return _show(issues, a, _hold(name, issues, 'all', '', oid), note)
 
@@ -417,17 +433,22 @@ def t_pack_sync(a):
         if key not in STATE['plans']:        # the plan is slow (shapely geometry): computed once, paged from memory
             STATE['plans'][key] = E.scen_get('/api/scen/pack_sync', {'name': name, 'pack': pack})
         r = dict(STATE['plans'][key])
+        r.pop('rename', None)            # the same as 'renamed' («X → Y (renombrada)»): listed once
         off, n = _page(a, 'max_items', 50, MAX_PLAN)
-        for k in ('add', 'remove'):
+        for k in ('add', 'remove', 'renamed'):
             if isinstance(r.get(k), list):
                 r[k + '_count'], r[k] = len(r[k]), r[k][off:off + n]
-        r.update(offset=off, more=any(r.get(k + '_count', 0) > off + n for k in ('add', 'remove')))
+        r.update(offset=off, more=any(r.get(k + '_count', 0) > off + n for k in ('add', 'remove', 'renamed')))
         return r
+    pop = _enum(a, 'pop_mode', ('area', 'ref', 'ref_abs'), 'area')      # before _changed: a refused call keeps the list
     _changed(name)
-    r = E.scen_post('/api/scen/pack_sync', {'name': name, 'pack': pack, 'switch': a.get('switch', True),
-                                            'pop_mode': _enum(a, 'pop_mode', ('area', 'ref', 'ref_abs'), 'area')})
-    r['next'] = 'Changes are in memory only: save_scenario writes them.'
-    return r
+    r = E.scen_post('/api/scen/pack_sync', {'name': name, 'pack': pack, 'switch': a.get('switch', True) is not False, 'pop_mode': pop})
+    # shortcut: thousands of notes and the whole plan would pass the reply cap; only counts and the first max_items notes
+    # are returned (they cannot be paged after the fact), the plan itself is the apply=false call
+    plan, notes = r.pop('plan', None) or {}, r.pop('notes', None) or []
+    n = _page(a, 'max_items', 50, MAX_PLAN)[1]
+    return dict({'next': 'Changes are in memory only: save_scenario writes them.'}, **r, notes_count=len(notes),
+                notes=[_en(x) for x in notes[:n]], plan_counts={k: len(v) for k, v in plan.items() if isinstance(v, list)})
 
 
 def t_save(a):
@@ -458,7 +479,10 @@ def t_save(a):
     r = E.scen_post('/api/scen/save', p)
     _changed(name)
     if r.get('needs_fit'):
-        r['next'] = 'The scenario does not match its regionpack (the game would not load it): run pack_sync, or resend with ignore_pack=true.'
+        for k in ('missing', 'extra'):
+            r[k + '_count'], r[k] = len(r.get(k) or []), (r.get(k) or [])[:100]
+        r['next'] = ('The scenario does not match its regionpack (the game would not load it): run pack_sync, or resend with '
+                     'ignore_pack=true. missing / extra show the first 100 regions (missing_count / extra_count).')
     if r.get('needs_choice'):
         r['next'] = ('Shared ScenarioDefaults files changed (they affect the scenarios listed): use mode new, or resend in_place with '
                      'defaults_mode=defaults to write them for all of them.')
@@ -467,7 +491,7 @@ def t_save(a):
 
 def t_convert(a):
     src = _game(a.get('game'))
-    d = _scen_dir(src, a['scenario'])
+    d = _saved(_scen_dir(src, a['scenario']), a['scenario'])
     dst = _enum(a, 'to', ('mh1', 'gold'), _other(src))
     if dst == src:
         raise ValueError('the scenario is already in %s' % dst)
@@ -479,7 +503,7 @@ def t_convert(a):
     p = {'dir': d, 'from': src, 'to': dst, 'out': os.path.join(root, out), 'regionpack': _enum(a, 'regionpack', ('auto', 'nuevo', 'no'), 'auto'),
          'infra': _enum(a, 'infra', ('auto', 'si', 'no'), 'auto'), 'colors': bool(a.get('colors')), 'units_only': bool(a.get('units_only')),
          'complete_new': a.get('complete_new', True) is not False, 'remove_partisan_event': a.get('remove_partisan_event', True) is not False,
-         'skip_images': bool(a.get('skip_images'))}
+         'skip_images': bool(a.get('skip_images')), 'restore_research': bool(a.get('restore_research'))}
     rep = E.convert_scenario_api(p)
     chk = rep.get('comprobacion') or []
     rp = rep.get('regionpack')
@@ -492,11 +516,11 @@ def t_convert(a):
 def t_check_conversion(a):
     import convert_scenario
     game = _game(a.get('game'))
-    d = _scen_dir(game, a['scenario'])
+    d = _saved(_scen_dir(game, a['scenario']), a['scenario'])
     sd = sg = None
     if a.get('source_scenario'):
         sg = _enum(a, 'source_game', ('mh1', 'gold'), _other(game))
-        sd = _scen_dir(sg, a['source_scenario'])
+        sd = _saved(_scen_dir(sg, a['source_scenario']), a['source_scenario'])
     res = convert_scenario.self_check(d, game, sd, sg)
     return {'scenario': d, 'game': game, 'passed': sum(1 for _, lv, _ in res if lv == 'ok'),
             'errors': [{'check': k, 'detail': m} for k, lv, m in res if lv == 'error'],
@@ -539,6 +563,26 @@ def t_list_files(a):
             'entries': rows}
 
 
+def _chunk(f, off, n, size):
+    """(offset, bytes) of about n bytes at off, both ends on UTF-8 character boundaries so chunks join losslessly:
+    an offset inside a character moves back to its first byte, a character cut at the end is left for the next chunk."""
+    for _ in range(3):
+        f.seek(off)
+        if off == 0 or not 0x80 <= (f.read(1) or b'\0')[0] < 0xC0:
+            break
+        off -= 1
+    f.seek(off)
+    data = f.read(n)
+    if data and off + len(data) < size:
+        i = len(data) - 1
+        while i > 0 and len(data) - i < 4 and 0x80 <= data[i] < 0xC0:
+            i -= 1
+        need = 2 if 0xC0 <= data[i] < 0xE0 else 3 if 0xE0 <= data[i] < 0xF0 else 4 if data[i] >= 0xF0 else 1
+        if len(data) - i < need:
+            data = data[:i] if i else data + f.read(need - len(data))     # max_bytes under one character: read it whole
+    return off, data
+
+
 def t_read_file(a):
     base = _scen_dir(a.get('game'), a['scenario'])
     p = _inside(base, a['path'])
@@ -549,9 +593,8 @@ def t_read_file(a):
         if b'\0' in f.read(8192):
             import file_identify
             return {'path': a['path'], 'size': size, 'binary': True, 'what': file_identify.identify(p)['title']}
-        off = max(0, int(a.get('offset') or 0))
-        f.seek(off)
-        data = f.read(min(MAX_READ, max(1, int(a.get('max_bytes') or 24000))))
+        off, n = _page(a, 'max_bytes', 24000, MAX_READ)
+        off, data = _chunk(f, off, n, size)
     end = off + len(data)
     return {'path': a['path'], 'size': size, 'offset': off, 'next_offset': end if end < size else None,
             'text': data.decode('utf-8', 'replace')}
@@ -566,6 +609,8 @@ def t_game_log(a):
             raise ValueError('file must be the name of a logs/juego_*.log')
         p['file'] = f
     r = E.gamelog_api('/api/gamelog/' + act, p)
+    if act == 'report' and p.get('file') and not r.get('file'):     # not "no load attempts": the named log is not there
+        raise ValueError('no logs/%s (report without file shows the newest)' % p['file'])
     if act == 'start':
         r['next'] = 'Ask the user to load the scenario in the game now; then game_log stop, then game_log report.'
     return r
@@ -582,7 +627,7 @@ def _obj(props, required=()):
     return {'type': 'object', 'properties': props, 'required': list(required)} if required else {'type': 'object', 'properties': props}
 
 
-LIST_ARGS = {'offset': {'type': 'integer', 'default': 0}, 'max_issues': {'type': 'integer', 'default': 100, 'maximum': MAX_LIST}}
+LIST_ARGS = {'offset': {'type': 'integer', 'default': 0}, 'max_issues': {'type': 'integer', 'default': 100, 'minimum': 1, 'maximum': MAX_LIST}}
 TOOLS = {
     'game_info': ('Which games are installed (MH1 / Gold), their folders, the game this server works on, the MH2-engine SWW install '
                   'if any, the MHEditor version, and whether the GUI editor is running.', _obj({}), RO, t_game_info),
@@ -610,13 +655,13 @@ TOOLS = {
                             issue={'type': 'integer', 'description': 'index in that list'},
                             choice={'type': 'integer', 'default': 0},
                             new_region={'type': 'string', 'description': 'only for an evreg choice «replace with another region»'},
-                            offset={'type': 'integer', 'default': 0}, max_issues={'type': 'integer', 'default': 50, 'maximum': MAX_LIST}),
+                            offset={'type': 'integer', 'default': 0}, max_issues={'type': 'integer', 'default': 50, 'minimum': 1, 'maximum': MAX_LIST}),
                        ['scenario', 'list_id', 'issue']), IN_MEMORY, t_apply_fix),
-    'pack_sync': ('Adapt («Adecuar») a scenario to a regionpack. apply=false returns the plan: regions to add (with their mother region) '
-                  'and to remove (with where their content goes). apply=true applies it in memory and, with switch, sets strMapName; '
-                  'save_scenario then writes it. The plan lists are paged (offset, max_items) with add_count / remove_count.',
+    'pack_sync': ('Adapt («Adecuar») a scenario to a regionpack. apply=false returns the plan: regions to add (with their mother region), '
+                  'to remove (with where their content goes) and renamed («X → Y (renombrada)»: renamed first, keeping their data). apply=true applies it in memory and, with switch, sets strMapName; '
+                  'save_scenario then writes it. The plan lists are paged (offset, max_items) with add_count / remove_count / renamed_count.',
                   _obj(dict(G_, **SC_, pack={'type': 'string'}, apply={'type': 'boolean', 'default': False},
-                            offset={'type': 'integer', 'default': 0}, max_items={'type': 'integer', 'default': 50, 'maximum': MAX_PLAN},
+                            offset={'type': 'integer', 'default': 0}, max_items={'type': 'integer', 'default': 50, 'minimum': 1, 'maximum': MAX_PLAN},
                             switch={'type': 'boolean', 'default': True}, pop_mode={'type': 'string', 'enum': ['area', 'ref', 'ref_abs'], 'default': 'area'}),
                        ['scenario', 'pack']), IN_MEMORY, t_pack_sync),
     'save_scenario': ('Writes or drops the in-memory changes of a scenario. mode new (recommended) copies the scenario to a NEW folder '
@@ -634,7 +679,9 @@ TOOLS = {
                                    out_name={'type': 'string'}, regionpack={'type': 'string', 'enum': ['auto', 'nuevo', 'no'], 'default': 'auto'},
                                    infra={'type': 'string', 'enum': ['auto', 'si', 'no'], 'default': 'auto'}, colors={'type': 'boolean'},
                                    units_only={'type': 'boolean'}, complete_new={'type': 'boolean', 'default': True},
-                                   remove_partisan_event={'type': 'boolean', 'default': True}, skip_images={'type': 'boolean'}),
+                                   remove_partisan_event={'type': 'boolean', 'default': True}, skip_images={'type': 'boolean'},
+                                   restore_research={'type': 'boolean', 'default': False, 'description': 'bring back research '
+                                                     'projects the scenario deleted, from the target tree (off: they stay deleted)'}),
                               ['scenario']), NEW_FOLDERS, t_convert),
     'check_conversion': ('Read-only self-check of a scenario for a game: XML that does not parse, missing game files, menu name clashes, '
                          'map and regionpack mismatch, research prerequisites, unit templates, sprite tables, partisans. source_scenario '
@@ -648,12 +695,12 @@ TOOLS = {
     'list_scenario_files': ('Files of one scenario folder (or a subfolder) with size and, for XML, what each file is. Paged '
                             '(offset, max_items) with count.',
                             _obj(dict(G_, **SC_, subdir={'type': 'string', 'default': ''}, offset={'type': 'integer', 'default': 0},
-                                      max_items={'type': 'integer', 'default': 200, 'maximum': MAX_FILES}), ['scenario']), RO, t_list_files),
+                                      max_items={'type': 'integer', 'default': 200, 'minimum': 1, 'maximum': MAX_FILES}), ['scenario']), RO, t_list_files),
     'read_scenario_file': ('Reads a text file inside one scenario folder, in chunks (offset, max_bytes up to %d; next_offset gives the '
                            'next chunk). Binary files return only size and type.' % MAX_READ,
                            _obj(dict(G_, **SC_, path={'type': 'string', 'description': 'relative to the scenario folder'},
                                      offset={'type': 'integer', 'default': 0},
-                                     max_bytes={'type': 'integer', 'default': 24000, 'maximum': MAX_READ}),
+                                     max_bytes={'type': 'integer', 'default': 24000, 'minimum': 1, 'maximum': MAX_READ}),
                                 ['scenario', 'path']), RO, t_read_file),
     'game_log': ('Why the game does not load a scenario. start records the game debug output (the user then loads the scenario in the '
                  'game), stop ends it, status tells whether it records, report analyses the newest (or a named) logs/juego_*.log: '
@@ -680,20 +727,61 @@ def _version():
     return _VER[0]
 
 
+def _args(schema, a):
+    """The arguments checked against the tool's inputSchema (clients are not required to): required present, types, enums.
+    Integers given as digit strings are converted, like int() did before; null counts as not given."""
+    if not isinstance(a, dict):
+        raise ValueError('arguments must be an object')
+    a = dict(a)
+    for k in schema.get('required', ()):
+        if a.get(k) is None:
+            raise ValueError('missing argument: %s' % k)
+    for k, sch in schema['properties'].items():
+        v, t = a.get(k), sch.get('type')
+        if v is None:
+            continue
+        if t == 'integer':
+            if isinstance(v, str) and re.fullmatch(r'\s*-?\d+\s*', v):
+                v = a[k] = int(v)
+            elif isinstance(v, float) and v.is_integer():
+                v = a[k] = int(v)
+            if not isinstance(v, int) or isinstance(v, bool):
+                raise ValueError('%s must be an integer' % k)
+        elif t == 'string' and not isinstance(v, str):
+            raise ValueError('%s must be a string' % k)
+        elif t == 'boolean' and not isinstance(v, bool):
+            raise ValueError('%s must be true or false' % k)
+        if 'enum' in sch and v not in sch['enum']:
+            raise ValueError('%s must be one of %s' % (k, ', '.join(map(str, sch['enum']))))
+    return a
+
+
+def _fit(res, size):
+    """A dict reply over MAX_OUT as valid JSON: its small entries (next, counts...) kept, the big ones replaced by their size."""
+    out, cut = {}, {}
+    for k, v in res.items():
+        t = json.dumps(v, ensure_ascii=False, default=str)
+        if len(t) <= 2000:
+            out[k] = v
+        else:
+            cut[k] = '%d items' % len(v) if isinstance(v, (list, dict)) else '%d characters' % len(t)
+    out['truncated'] = dict(cut, note='the reply had %d characters (cap %d): these entries were left out. Ask for less: offset / '
+                                      'max_issues / max_items / subdir / max_bytes' % (size, MAX_OUT))
+    return json.dumps(out, ensure_ascii=False, default=str)
+
+
 def _call(name, args):
     err = True
     try:
-        if not isinstance(args, dict):
-            raise ValueError('arguments must be an object')
-        res, err = TOOLS[name][3](args), False
-    except KeyError as e:
-        res = 'missing or unknown value: %s' % (e.args[0] if e.args else e)
+        res, err = TOOLS[name][3](_args(TOOLS[name][1], args)), False
     except (ValueError, OSError) as e:
         res = scenario_i18n.L_msg(str(e)) if scenario_i18n else str(e)
     except (Exception, SystemExit) as e:          # one bad call never ends the server
         traceback.print_exc()
         res = '%s: %s' % (type(e).__name__, e)
     text = res if isinstance(res, str) else json.dumps(res, ensure_ascii=False, default=str)
+    if len(text) > MAX_OUT and isinstance(res, dict):
+        text = _fit(res, len(text))
     if len(text) > MAX_OUT:      # shortcut: cut, not re-paged; the paged tools stay under it with their default sizes
         text = '%s\n[TRUNCATED: %d of %d characters shown. Ask for less: offset / max_issues / max_items / subdir / max_bytes]' % (
             text[:MAX_OUT], MAX_OUT, len(text))

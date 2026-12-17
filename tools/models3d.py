@@ -62,8 +62,9 @@ def model_status(file_name, scen_dir=None):
     if own and os.path.exists(own):
         return {'model': 'scenario', 'textures': [], 'nif': own}
     gp = os.path.join(game_sys, rel)
-    if not os.path.exists(gp):
-        return {'model': 'missing', 'textures': [], 'nif': gp}
+    if not os.path.exists(gp):      # Custom/ only exists in scenarios: name the scenario file that is gone
+        miss = own if own and rel.lower().startswith('ui/art/3d/custom/') else gp
+        return {'model': 'missing', 'textures': [], 'nif': os.path.normpath(miss)}
     tex = []
     if scen_dir:
         d = os.path.join(scen_dir, os.path.dirname(rel))

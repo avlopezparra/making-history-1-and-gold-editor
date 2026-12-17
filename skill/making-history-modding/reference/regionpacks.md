@@ -93,7 +93,7 @@ python tools/port_regionpack.py <pack> --de mh1|gold --a mh1|gold [--nombre "<ne
 
 ### Check the result
 1. The folder exists in the target: `Modern Europe\system\DisplayLibraries\Maps\<name>\xml\regions.bin` and `art\OperationalTerrain\` (1560 files for a full pack).
-2. The geometry is unchanged: `python -I tools/check_map.py "<source pack>\xml" "<target pack>\xml"` must print
+2. The geometry is unchanged: `python tools/check_map.py "<source pack>" "<target pack>"` must print
    `pasos de longitud cero: 0`, `bordes cambiados o nuevos: 0 de N` and `bordes que NO son exactamente las aristas compartidas: 0`.
 3. In the editor switch to the target game, choose the pack: **File → Validate the regionpack**; scenarios using it must show
    «✓ matches the map».
@@ -117,7 +117,7 @@ held it. Renamed regions (changelog or `RegionRename`) are renamed, not recreate
 - Scenario editor: **Map compatibility…**, or **Global Data › Regionpack** (choose the pack, **Adapt according to the
   changelog**), or the Regionpack selector in the bar. Then **Save scenario**.
 - If new regions have no owner and no source region, Adapt opens «Countries of the new regions» to assign them.
-- API (in memory until saved): `GET /api/scen/pack_sync?name=<scen>&pack=<pack>` (plan: `remove`, `add`) →
+- API (in memory until saved): `GET /api/scen/pack_sync?name=<scen>&pack=<pack>` (plan: `remove`, `add`, `renamed` «X → Y (renombrada)», applied first, keeping their data) →
   `POST /api/scen/pack_sync {"name", "pack", "switch": true, "pop_mode": "area"|"ref"|"ref_abs"}` → `POST /api/scen/save {"name"}`.
   `pop_mode`: `area` (default) splits the source region's people by area; `ref`/`ref_abs` use the pack's `poblacion.json`.
 - Check: `GET /api/scen/pack_check?name=&pack=` returns empty `missing` and `extra`.

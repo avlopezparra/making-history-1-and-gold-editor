@@ -15,7 +15,7 @@ KINDS = {'land': ('Army', 'UNIT_TYPE_ARMY'), 'air': ('AirForce', 'UNIT_TYPE_AIR_
 BASE = {'playable': {'land': 12, 'air': 4, 'navy': 4}, 'major': {'land': 8, 'air': 3, 'navy': 3}, 'minor': {'land': 3, 'air': 1, 'navy': 1}}
 CAP = {'land': 40, 'air': 16, 'navy': 16}     # cap of the random base army
 MIN_GAP = 0.6                                  # minimum separation (degrees) between stacks, cities and the region's units
-_last = []                                     # ids created by the last apply() (for undo)
+_last = {}                                     # {scenario dir: ids created by its last apply()} (for undo)
 
 
 def tier(c):
@@ -74,7 +74,7 @@ def _allowed(s, country):
             if prop(g, 'strOwner') == country:
                 out[k] += [prop(u, 'strName') for u in objs(g) if u.get('type') == 'UnitSummary' and prop(u, 'strName') not in out[k]]
         if not out[k] and cost.get(k):
-            out[k].append(min(cost[k])[1])
+            out[k].append(min(cost[k], key=lambda x: x[0])[1])   # equal cost: first in file order (least advanced), not by name
     return out
 
 
@@ -174,9 +174,12 @@ def plan(s, sel, mode='custom', units=None, seed=None, navy_seas=None, lacking=F
     use = _usage(s)
     cs = s.countries()
     countries = targets(s, sel or {})
+    landed = {prop(r, 'strOwner') for r in s.regions(sea=False)}
     pops = {c: _pop(s, c) for c in countries}
     med = sorted(pops.values())[len(pops) // 2] if pops else 1
-    items, skipped = [], []
+    items = []
+    skipped = [{'country': n, 'why': 'sin territorio' if n in cs else 'país desconocido'}
+               for n in (sel or {}).get('countries') or [] if n not in landed]
     for c in countries:
         allowed = _allowed(s, c)
         want = {}
@@ -266,7 +269,7 @@ def apply(s, items):
         st.set_prop(st.get(eid), 'vecPosition', '[%r, %r, 0]' % (float(it['xy'][0]), float(it['xy'][1])))
         made.append(eid)
         total += sum(int(u['n']) for u in it['units'])
-    _last[:] = made
+    _last[s.dir] = made
     return ['%d grupos creados (%d unidades) en %d países' % (len(made), total, len({it['country'] for it in items}))]
 
 
@@ -334,10 +337,9 @@ def undo(s):
     """Removes what the last apply() created (if still in memory)."""
     st = s.s
     n = 0
-    for eid in _last:
+    for eid in _last.pop(s.dir, []):
         el = st.get(eid)
         if el is not None:
             st.remove(el)
             n += 1
-    _last[:] = []
     return ['%d grupos quitados' % n]

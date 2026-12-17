@@ -374,8 +374,8 @@ def import_fc(s, project, fc, types=None, index=None, opts=None):
                 if i in replace and name:
                     st.set_prop(e, 'strName', name)
                 if P(st.parent[e], 'strName') != reg_name:
-                    s.update(st.eid(e), {'__region': reg_name})
                     notes.append('%s se mueve a %s' % (name, reg_name))
+                    notes += ['%s: %s' % (name, n) for n in s.update(st.eid(e), {'__region': reg_name})]
             else:
                 tpl = templates[t]
                 if tpl is None:

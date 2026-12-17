@@ -1,4 +1,4 @@
-# Guía de uso de MHEditor (Making History 1 & Gold Editor 4.3)
+# Guía de uso de MHEditor (Making History 1 & Gold Editor 4.4)
 
 Cómo usar el editor para crear y cambiar escenarios, mapas (regionpacks), imágenes y modelos 3D de unidades de
 **Making History: The Calm and The Storm (MH1)** y **Making History Gold**. Pensada para jugadores y modders.
@@ -30,7 +30,7 @@ Cómo usar el editor para crear y cambiar escenarios, mapas (regionpacks), imág
 
 ### Descarga y primer arranque
 1. Abre la [página de Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/) y descarga
-   **MHEditor.&lt;versión&gt;.zip** (por ejemplo `MHEditor.4.3.zip`).
+   **MHEditor.&lt;versión&gt;.zip** (por ejemplo `MHEditor.4.4.zip`).
 2. Descomprímelo en una carpeta normal (no dentro de la carpeta del juego).
 3. Abre `MHEditor\MHEditor.exe`. Cargar el mapa tarda unos segundos; luego aparece el editor **Mapa (regiones)**.
 
@@ -76,7 +76,7 @@ Si no encuentra un juego, su entrada en el selector **Juego** dice «(no instala
 | Regionpacks (mapas) | `<juego>\Modern Europe\system\DisplayLibraries\Maps\<regionpack>\` |
 | Banderas y escarapelas que importas | `<escenario>\ui\art\2D\countries\<nación>\` |
 | Modelos 3D que guardas | `<escenario>\ui\art\3D\Custom\` |
-| Datos del editor: proyectos de mapa (`editor_proyecto…`), informes de conversión (`backup\conversiones\`), registros del juego (`logs\`), `MHEditor.log` | la carpeta de datos del editor: junto a `MHEditor.exe` si esas carpetas ya están ahí; si no, `Documentos\MHEditor`. El menú **Ayuda › Carpeta de datos** la abre |
+| Datos del editor: proyectos de mapa (`editor_proyecto…`), informes de conversión (`backup\conversiones\`), registros del juego (`logs\`), `MHEditor.log` (un servidor de prueba arrancado con `--escenarios` lo escribe en esa carpeta) | la carpeta de datos del editor: junto a `MHEditor.exe` si esas carpetas ya están ahí; si no, `Documentos\MHEditor`. El menú **Ayuda › Carpeta de datos** la abre |
 
 ### Cómo se guarda (léelo primero)
 | Cambiaste | Pulsa | Qué se escribe |
@@ -222,6 +222,10 @@ Cómo funciona:
   juego, al guardar pregunta: **Sustituir los defaults** (cambia los archivos compartidos, así que cambian también todos
   los escenarios de la lista) o **Guardar como escenario nuevo** (una copia tipo mod con su propia copia de esos datos;
   el original no se toca).
+- Los cambios que el editor hace por su cuenta nunca escriben en los ScenarioDefaults compartidos: dividir, añadir, quitar
+  o renombrar una región, renombrar un país y adecuar a un regionpack (**Adecuar**) dejan como están las listas y
+  referencias de esos archivos, y el informe muestra «AVISO: … archivos compartidos de ScenarioDefaults …». Para cambiarlas
+  también, usa **Guardar como escenario nuevo** y repite el cambio en la copia.
 
 ### Imágenes
 Menú **Editores › Imágenes**. Elige el **Escenario** y una pestaña: **Título y botones** (capas de imágenes, texto y
@@ -267,8 +271,12 @@ una **Partida guardada → escenario**.
   - «copia de X», para cada escenario: una copia entera de X (archivos, naciones, regiones) sobre el mismo regionpack, con
     el nombre nuevo. X no se toca. Si X tiene cambios sin guardar, el editor te pide guardarlos o descartarlos antes. Es
     la forma de hacer una variante de un escenario.
-  - «vacío (sin naciones)»: entonces elige también su **Regionpack**. Después añades naciones y les das regiones.
-- En el editor de mapa, **+ Nuevo** junto a **Escenario** crea un escenario vacío sobre el regionpack actual.
+  - «vacío (sin naciones)»: entonces elige también su **Regionpack**. Después añades naciones y les das regiones. La
+    lista incluye también los regionpacks que de momento solo existen en el proyecto del editor de mapa, marcados
+    «(sin instalar en el juego)»: puedes crear el escenario sobre uno de ellos, pero el juego no lo carga hasta que pulses
+    **Instalar** en el editor de mapa; el editor te lo avisa al crearlo.
+- En el editor de mapa, **+ Nuevo** junto a **Escenario** crea un escenario vacío sobre el regionpack actual (con el mismo
+  aviso si ese regionpack aún no está instalado).
 - El nombre visible, las fechas y la descripción se cambian en **Datos generales**.
 
 ### Naciones, dueños, ciudades y recursos
@@ -292,7 +300,13 @@ una **Partida guardada → escenario**.
   Cámbialos, **Aplicar** y luego **Guardar escenario**.
 - Para muchas regiones: **Mapa** › **Capa** = **Tipo de región (terreno)** o **Etnia (cultura)**, elige el valor, marca
   **clic modifica** y haz clic en las regiones.
-- La pestaña **Infraestructura** no es por región: tiene los niveles de infraestructura del juego (sus costes).
+- La pestaña **Infraestructura** no es por región: tiene los niveles de transporte, fortificación y agricultura del
+  juego. **Niveles…** los añade, quita y edita (numerados desde 0), y **Copiar de…** trae los de otro escenario (por
+  ejemplo los 11 de The Modern World Reloaded). Si los niveles vienen del archivo compartido de ScenarioDefaults, al
+  guardar la primera vez se copia ese archivo al escenario; el original no se toca. Una región con un nivel que no existe
+  impide cargar la partida: **Validar** lo avisa.
+- **Duración del turno (semanas)** en la ficha del escenario: 1 es el juego original (7 días por turno); 2 está probado.
+  Los eventos al azar siguen tirando una vez por turno y los eventos «en el turno N» caen más tarde en el calendario.
 
 ### Guerras y alianzas al empezar
 - Pestaña **Guerras** › **＋ Nueva guerra**: una guerra por cada pareja **Atacante** / **Defensor**. Si alguno de los dos
@@ -302,6 +316,9 @@ una **Partida guardada → escenario**.
 - **Mapa** › **Capa** = **Alianzas** o **Guerras** las muestra en el mapa. Una guerra que debe empezar más tarde es un
   evento: mira [Eventos](#eventos).
 - Pasa **Validar**: un miembro de una alianza sin tierra hace fracasar todas las guerras de esa alianza.
+- Quitar muchas filas: en **Guerras**, **Comercio**, **Ayudas**, **Acceso militar**, **Alianzas** y **Diplomacia**, marca
+  las filas (o **Seleccionar filtrado**, o **de/hacia país…** para todas las de un país) y pulsa **Borrar N**. Hasta
+  **Guardar escenario**, **Revertir** lo deshace. Al quitar una alianza, sus guerras siguen entre los dos países.
 
 ### Unidades e investigación
 - Pestañas **Ejércitos**, **Fuerzas aéreas**, **Flotas** › **＋ Nuevo**. Para muchos países a la vez: **⚔ Unidades en
@@ -329,6 +346,19 @@ una **Partida guardada → escenario**.
   (0 = nunca, 100 = casi seguro), y pulsa **Añadir** o **Guardar cambio**. **también al revés** añade la regla inversa.
   Muchos valores altos encadenan guerras pequeñas hasta una guerra mundial.
 - Personalidad de la IA (agresividad, postura): la ficha de la nación y la pestaña **Jugador / IA**.
+- Pestaña **Jugador / IA** › **IA global…**: reglas para todas las naciones del escenario (puntos para aceptar la paz,
+  cambio de relación al firmar la paz según la postura, puntuación mínima para proponer una alianza), cada una con su
+  botón para volver al valor del juego, y las listas de la IA por postura (solo lectura). Cambia poco y prueba: números
+  mal elegidos pueden hacer que la IA no acepte nunca la paz. **Validar** avisa si las listas iniciales de una nación no
+  corresponden a su postura.
+- **Bloque ideológico…**: metas de la IA para un grupo de países. Cada miembro recibe la meta «formar alianza» con los
+  demás (la misma que usan los escenarios del juego), así que su IA les propone pactos de defensa. Que los demás acepten
+  depende de su IA: en las pruebas (The Politics of Appeasement, bloque Yugoslavia, Rumanía y Bulgaria, MH1 y Gold), a
+  veces dos miembros se aliaron y a veces ninguno en pocos turnos. Si lo vuelves a crear con más miembros, se añaden a la
+  meta que ya tenía cada uno (no se duplica). Si eliges rivales, se añade además «ayudar en una guerra» a los otros miembros contra ellos, pero
+  en las pruebas (Hungría atacando a Rumanía, 22 turnos) ningún miembro le declaró la guerra. Para un resultado seguro
+  crea la alianza en la pestaña «Alianzas» o usa eventos: «Declarar la guerra» con la condición «Un país está en guerra
+  con la alianza de otro», o la alianza forzada.
 
 ### Eventos
 1. Pestaña **Eventos**: cada evento en palabras sencillas; haz clic en uno para ver sus condiciones, efectos y elecciones.
@@ -349,6 +379,54 @@ una **Partida guardada → escenario**.
 6. Pulsa **Validar**. Si aparecen acciones sin `strPlayer`, pulsa **Poner strPlayer en todas las acciones**: sin él el
    juego no sabe quién actúa y **el turno se queda bloqueado**. Los escenarios antiguos suelen necesitarlo una vez. Los
    eventos enviados a varios países sin un actor claro siguen marcados: pon **Quién** a mano.
+
+Más opciones de los eventos:
+- **Elecciones.** En el creador, **Quitar** borra una elección (siempre queda una) y **＋ Otro efecto** da varios efectos
+  a la misma elección. En la ficha de un evento que ya existe, **Quitar elección** y **＋ Elección** hacen lo mismo. La
+  elección por defecto de la IA pasa a otra que quede, y el editor avisa de los eventos que todavía nombran la elección
+  quitada.
+- **Repetir**: **Una vez** (hasta que se responda), **Cada turno** (una ventana cada turno), **Cada N turnos** o
+  **Silencioso cada turno** (sin ventana: el efecto se aplica cada turno mientras se cumplan las condiciones). Los eventos
+  que se repiten se llaman `…_Repeat`; **Validar** avisa si uno declara la guerra, traspasa regiones o libera un país.
+- **La suerte decide**, en el **Tipo** de la elección: cada fila es un resultado con su probabilidad; deben sumar 100 y
+  solo pasa uno. El juego no tiene pesos de la IA por elección (30/30/40): así se consiguen resultados al azar. La IA
+  elige esa elección al 100 %.
+- Condición **Después de…**, en **＋ Añadir al evento**: el evento solo ocurre después de que un país responda otra
+  decisión (con una elección concreta o con cualquiera). Solo las ventanas dejan rastro: un evento silencioso no puede
+  empezar una cadena. Para «N turnos después», añade también una condición de turno.
+- **Paz (ofrecer o forzar)**, con la opción de ceder las regiones conquistadas. Solo ocurre mientras los dos países
+  están en guerra; el editor añade esa comprobación y la regla del juego para elegir paz separada o de la alianza.
+- **Pedir la paz en todas sus guerras** ofrece la paz en cada guerra del país (sin alianza, a cada enemigo; en una
+  alianza, una paz separada en cada guerra) y cada enemigo puede rechazarla. Cuando se firma una paz o cambia una alianza,
+  el juego rehace las guerras de esa alianza y las demás ofertas pendientes fallan: para acabar con todas, pon
+  **Repetir: Cada turno** y la condición **Un país está en alguna guerra** con el país del evento.
+- Las **unidades** pueden aparecer en varias regiones a la vez (Ctrl/Mayús + clic); la **Cantidad** es por región.
+- La **agresividad** va de 0 a 30 (el rango del juego). Expansionista cambia las listas de diplomacia de la IA, no a
+  quién ataca: para un ataque seguro añade el objetivo IA «Conquistar país» o un efecto «Declarar guerra».
+- Los **recursos** empiezan en 1000, y la línea bajo el campo muestra lo que el receptor tiene al empezar (un país grande
+  gasta cientos por turno). El donante ya no pierde recursos: el juego no puede comprobar lo que tiene.
+- **Investigación (puntos o completar)**: **Completar** termina el proyecto (una acción de depuración del juego;
+  **Validar** avisa).
+- **Ofrecer alianza (el otro decide)** es una propuesta que el otro país puede rechazar. Marca **Alianza forzada
+  (experimental: el otro no decide)** para aliarlos sin respuesta. Usa una acción de depuración del juego (**Validar**
+  avisa); en nuestras pruebas la alianza duró 21 turnos en MH1 y en Gold. Si el país de **Propone** ya está en una
+  alianza, no pasa nada.
+- **Crear o liberar un país**: por defecto lo concede quien tenga la capital histórica del país nuevo. El juego siempre
+  alía al país liberado con quien lo concede y le copia la ideología.
+- Plantilla **Independencia en el turno N**: desde ese turno, quien tenga la capital histórica libera al país. **sin
+  alianza** cancela la alianza en los turnos siguientes, solo si quien la concede no tenía otros aliados; la IA puede
+  volver a aliarse. En Gold, **nadie** crea el país sin concedente.
+- Plantilla **Al borde de la derrota**: una copia de la ventana de crisis de la URSS para cualquier país. En la ficha de
+  una nación, **Crisis al perder la patria** la añade a la crisis del juego al perder la patria (pedir la paz o seguir
+  luchando). Los países de la lista compartida del juego no se pueden quitar ahí. Cuando se cumplen sus condiciones, la
+  ventana de al borde de la derrota tiene un 25 % de probabilidad cada turno, como la original. La crisis se abre cuando el
+  país pierde el control de toda su patria en una guerra y aún conserva otra región, como una colonia; entregar regiones no
+  cuenta. Si la lista del juego nombra un país que tu escenario no tiene (The Politics of Appeasement no tiene «Spain»), el
+  juego descarta la lista entera: la ficha muestra entonces la casilla sin marcar, y al marcarla la nación pasa a una lista que funciona.
+
+Lo que el juego no permite (ninguna opción del editor lo cambia): elecciones con su propio peso para la IA; liberar un
+país sin la alianza ni la copia de la ideología; cambiar la cultura de una región durante la partida; crear un país sin
+concedente en MH1; reglas de la IA según la ideología.
 
 ### Tu primer cambio de mapa
 Los cambios de forma son del regionpack, y todos los escenarios de ese regionpack los comparten. Los escenarios
@@ -404,7 +482,8 @@ regiones también reescribe todos los escenarios de la carpeta del juego que usa
   tu copia). Luego, **Instalar**.
 - **Eliminar región…**, en modo Editar forma: elige adónde va su área (vecina, mar, repartida entre vecinas o hueco) y
   **Eliminar**. Se hace al **Guardar**; luego, **Instalar**, como con una región nueva.
-- **Renombrar región…**: cambia el nombre en el regionpack y en los escenarios que lo usan.
+- **Renombrar región…**: cambia el nombre en el regionpack y en los escenarios que lo usan. En una región sin identificador
+  de texto propio (sidName), el editor fija antes el que usa el juego por defecto, así su nombre visible no se pierde.
 
 ### Importar GeoJSON y OpenStreetMap
 - Rápido: **Editar forma** › **Importar GeoJSON**: cada contorno pasa a ser una región nueva; el editor pide nombre,
@@ -473,7 +552,8 @@ Qué probar después de convertir:
    que empiezan por **PROBLEMA (el juego puede no cargarlo)**, luego los avisos y el archivo del informe. Una buena
    conversión da N de N y no tiene ninguna línea PROBLEMA.
 2. En el juego de destino: **Validar** da 0 errores y el editor de mapa muestra **✓ coincide con el mapa**.
-3. Banderas y retratos propios: si elegiste no copiar las imágenes, el juego usa las suyas.
+3. Banderas y retratos propios: si elegiste no copiar las imágenes, se copian igualmente las que citan las tablas `ui`
+   del propio escenario, y la comprobación avisa de las entradas de esas tablas cuya imagen falta.
 4. Cárgalo en el juego con el [registro del juego](#leer-el-registro-del-juego) activo y juega unos turnos.
 
 ### Importar desde otros juegos
@@ -513,8 +593,10 @@ Abre **Editores › Modelos 3D** y elige el **Escenario**.
      texturas. El editor te dice qué archivos nombra el modelo que no elegiste.
   2. **Ejes del .nif**, **Conservar**, **Mismo tamaño que el modelo de la plantilla** y **Nodo por defecto** si hace falta.
   3. **Vista previa** y luego **Guardar en el escenario y vincular**.
-- Al guardar se escribe `<escenario>\ui\art\3D\Custom\<Sprite>.nif` con sus texturas al lado como `<Sprite>_<n>.tga` (los
-  `.png` y `.jpg` se convierten) y el sprite de la unidad apunta ahí. Un escenario sin tablas de sprites propias recibe
+- Al guardar se escribe `<escenario>\ui\art\3D\Custom\<nombre>.nif` con sus texturas al lado como `<nombre>_<n>.tga` (los
+  `.png` y `.jpg` se convierten) y el sprite de la unidad apunta ahí. `<nombre>` es el nombre del Sprite en ASCII: sin
+  tildes, con los signos cambiados por `_` (y también los espacios en las texturas), de 64 caracteres como mucho y con
+  `_2`, `_3`… si el modelo de otra unidad ya lo usa. El nombre de archivo del sprite en el SpriteLib muestra el exacto. Un escenario sin tablas de sprites propias recibe
   antes una copia de las del juego actual. **Guardar SpriteLib** solo hace falta para otros cambios pendientes. Mientras
   una vista previa de importación no esté guardada, no puedes editar texturas.
 - Los modelos oficiales llevan las texturas dentro del `.nif`: un `.tga` suelto a su lado no cambia nada. Para cambiarles
@@ -567,10 +649,45 @@ Los registros quedan en la carpeta de datos, `logs\juego_<fecha>.log`.
 - Los himnos que añades con **♪ Himnos…** son archivos globales del juego, no van en la carpeta del escenario. Para
   compartirlos, añade los archivos que escribió **Instalar**: `Modern Europe\system\UI\sounds\anthem_<país>.wav` y
   `Modern Europe\system\UI\SoundPack.xml`. Tu `SoundPack.xml` sustituye al del jugador, también los himnos que él haya
-  añadido.
+  añadido. `<país>` es el nombre del país en minúsculas, sin tildes y sin símbolos salvo espacios, `_` y `-`
+  («España» → `espana`); la pista en `SoundPack.xml` es `Anthem<nombre sin espacios ni símbolos>`. Un nombre con letras
+  no latinas o con tildes, o uno cuyo archivo o pista ya usa otro país (por ejemplo «Congo» y «CONGO»), lleva además
+  `_<código de 6 caracteres>` (`anthem_espana_f13d24.wav`), así cada país tiene su propio archivo.
 - MH1 y Gold necesitan paquetes distintos: [convierte](#convertir-un-escenario-entre-mh1-y-gold) el escenario (y traslada
   el regionpack) para el otro juego, y prueba cada uno en su juego.
 - Pasa antes **Validar** en los dos editores y di en la descripción para qué juego es.
+
+### Comandos del chat con IA (hablar con las naciones CPU)
+El chat con IA es un programa aparte (el **CPU AI LLM chat mod**; desde el código, `SP Chat.bat` y `AI Player.bat`
+de la raíz del repositorio, que ejecutan `tools\sp_chat.py` y `tools\ai_player.py`; antes del primer uso en un jugador,
+ejecuta una vez `python tools\sp_chat_mod.py install` para que aparezca la barra del chat): un LLM
+responde en el chat diplomático del juego como los líderes de las naciones CPU. Usa el proveedor y la clave del chat con IA
+de los editores. Nombra un país en el chat general y su líder te responde; `/chat @Francia @Italia` abre un chat con esas
+naciones (varias palabras: `Reino_Unido`). Las líneas que empiezan por `/` son comandos: se ejecutan en tu ordenador, sin el
+LLM.
+- **/help** (o **/ayuda**) lista todos los comandos, en varias líneas del chat.
+- Un comando que falla responde «Error: …» y los demás comandos del mismo mensaje se ejecutan igual; un comando vacío o
+  incompleto responde con su uso, «Uso: …».
+- Comandos principales: `/order <país> <orden>` (ese país obedece), `/yesman on|off` (las naciones CPU aceptan todo lo que
+  pidas), `/relations improve|reset <país> <país>`, `/relations set <país> <país> <0-1000>`,
+  `/advisor military|economy|diplomacy [pregunta]`, `/summit @país @país ...`, `/editor <frase>` (solo con `/yesman on`),
+  `/merge <país que se une> <país al que se une>`, y las jugadas de la propia nación CPU (`/declare war`, `/peace`,
+  `/alliance join|leave`, `/trade`, `/troops move`, `/proposals`, `/accept`, `/reject`...).
+- Herramientas del anfitrión (solo en SP Chat: en una partida de un jugador, o para el anfitrión de una partida
+  multijugador alojada con SP Chat): `/surrender <país> <vencedor> [región, ...]`, `/alliance force <país> <país>` e
+  `/independence <país> <nación nueva del escenario> [región, ...]`. `/independence` necesita `/yesman on` y
+  `event_actions: true` en `%USERPROFILE%\.mheditor\sp_chat.json`.
+
+**Multijugador.** Hay dos formas:
+- El anfitrión ejecuta `SP Chat.bat` (SP Chat funciona cuando tú hospedas; no se une a partidas de otros): todos los
+  jugadores pueden hablar y negociar con las naciones CPU, pero `/order`,
+  `/yesman`, `/relations`, `/ideology`, `/editor`, `/merge`, `/independence`, `/surrender` y `/alliance force` solo obedecen
+  al anfitrión, y su `/yesman` solo le favorece a él.
+- `AI Player.bat`: un LLM entra en una partida alojada como una nación (con una segunda clave de licencia tuya; ajustes en
+  `%USERPROFILE%\.mheditor\ai_player.json`). Sus comandos no dependen del anfitrión, sino de las alianzas. Solo sus
+  aliados pueden activar `/yesman`. Mientras ningún aliado lo active, `/parlanchin`, el `/merge` de su nación y sus demás
+  comandos que cambian la partida solo obedecen a sus aliados; con `/yesman on`, cualquier jugador puede darlos.
+  `/surrender`, `/independence` y `/alliance force` se rechazan (mueven a otras naciones, así que solo existen en SP Chat). `/summit` necesita dos naciones y abre un chat de grupo con ellas.
 
 ---
 

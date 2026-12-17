@@ -305,7 +305,7 @@ class SPBot(Bot):
 
     def cli(self, act, *args):
         if self.acting:          # the CPU nation's own action: built and sent through its avatar
-            return self.send_action(act, dict(zip(args[::2], args[1::2])))
+            return self.send_action(act, self.cli_values(act, args))
         return super().cli(act, *args)
 
     def send_action(self, def_name, values, children=()):
@@ -410,7 +410,7 @@ class SPBot(Bot):
         failure is an error, never a session-long disable)."""
         pool.pop((data, def_name), None)
         if getattr(self, '_resend', False):
-            raise RuntimeError('%s: the game rejected a fresh action object too' % def_name)
+            raise RuntimeError('el juego no aceptó la acción %s (ni con un objeto nuevo)' % def_name)
         self._resend = True
         try:
             return self.send_action(def_name, values)
@@ -555,15 +555,15 @@ class SPBot(Bot):
         'Chat' lines are the code's own notes, in Spanish: translated to the chat language (tr)."""
         if country == 'Chat':
             text = tr(self, text)
-        text = ' '.join(text.replace('"', "'").split())[:500] or '...'
         first = oid not in self.__dict__.setdefault('_written', set()) and not (self.prop(oid, 'strBigChat') or '')
         self._written.add(oid)
         gid = self.gid(oid)
         acting, self.acting = self.acting, None
         try:
-            self.send_action('ActAlterPropertyImmed', {
-                'nGOID': gid, 'strPropName': 'strBigChat', 'bAppend': True,
-                'strNewValue': ('' if first else '\n') + '%s(%s):%s' % (country, self.cfg['tag'], text)})
+            for i, part in enumerate(ai_player.pieces(text.replace('"', "'"), 500)):      # long replies: several lines
+                self.send_action('ActAlterPropertyImmed', {
+                    'nGOID': gid, 'strPropName': 'strBigChat', 'bAppend': True,
+                    'strNewValue': ('' if first and not i else '\n') + '%s(%s):%s' % (country, self.cfg['tag'], part)})
         finally:
             self.acting = acting
 
@@ -1275,14 +1275,14 @@ def think(bot, oid, human, cpus, lines, new, talk_only=False):
             continue
         if c['name'] != 'say':
             bot.write = noting
-        a = dict(c.get('args') or {})
-        country = bot.country_name(a.get('country', ''))
-        if country not in cpus or (talk_only and c['name'] != 'say'):
-            bot.log('ignored_call', c)
-            continue
-        try:
+        try:      # a malformed call (args not a dict, a list for a name...) is logged and skipped; the rest still run
+            a = dict(c.get('args') or {})
+            country = bot.country_name(str(a.get('country') or ''))
+            if country not in cpus or (talk_only and c['name'] != 'say'):
+                bot.log('ignored_call', c)
+                continue
             if c['name'] == 'say':
-                bot.write(oid, country, a.get('text', ''))
+                bot.write(oid, country, str(a.get('text') or ''))
                 step = {'positive': TONE_STEP, 'negative': -TONE_STEP}.get(a.get('tone'))
                 tkey = (bot._turn, country, human)
                 if step and tkey not in bot.__dict__.setdefault('_toned', set()) and human in bot.nations():
@@ -1393,7 +1393,8 @@ def think(bot, oid, human, cpus, lines, new, talk_only=False):
             bot.log('did', c)
         except Exception as e:          # report it and go on: the chat must not stop
             bot.log('act_error', {'call': c, 'error': str(e)[:300]})
-            notes.append('%s: error %s' % ((c.get('args') or {}).get('country', ''), str(e)[:150]))
+            args = c.get('args') if isinstance(c.get('args'), dict) else {}
+            notes.append('%s: error %s' % (args.get('country', ''), str(e)[:150]))
             if isinstance(e, Refused):      # the chat says why nothing was sent
                 write(oid, 'Chat', str(e))
         finally:
@@ -1452,7 +1453,7 @@ LLM_BLOCKED = ('/yesman', '/order', '/orden', '/chat', '/help', '/ayuda', '/parl
 HELP = ('En el chat general, nombra un país y su líder te responde. /chat Francia o /chat @Francia @Italia abre un '
         'chat con esos países (nombres de varias palabras: Reino_Unido); dentro de un chat, @país lo suma. Los países del '
         'chat pueden responder, proponerte tratados o cambiar su relación contigo. Comandos: /order <país> <orden> (p. ej. /order Australia declara guerra a Nueva Zelanda: ese país '
-        'obedece), /yesman on | /yesman off (aceptan todo lo que pidas),/relations improve <país> <país> '
+        'obedece), /yesman on | /yesman off (aceptan todo lo que pidas), /relations improve <país> <país> '
         '(a 800), /relations reset <país> <país> (a 500), /relations set <país> <país> <0-1000>, '
         '/advisor military|economy|diplomacy [pregunta] (tu asesor, con tus datos reales), /summit @país @país ... '
         '(cumbre: los líderes hablan entre ellos y pueden cerrar un acuerdo), /editor <frase> (solo con /yesman on y '
@@ -1460,7 +1461,13 @@ HELP = ('En el chat general, nombra un país y su líder te responde. /chat Fran
         'se une> <país al que se une> (le cede todas sus regiones; sin yesman hace falta relación 900+), '
         '/surrender <país> <vencedor> [región, ...] (anfitrión: se rinde, sale de su alianza, firma la paz, entra en la '
         'del vencedor y le cede regiones), /alliance force <país> <país> (anfitrión: el primero entra ya en la alianza '
-        'del segundo, sin propuesta ni votación), /help.')
+        'del segundo, sin propuesta ni votación), /independence <país> <nación nueva del escenario> [región, ...] '
+        '(anfitrión, con /yesman on: crea o libera una nación), /help.')
+# ai_player.HELP entries that HELP above already explains (single-player syntax): left out of /help here
+HELP_SP_DONE = ('/order', '/relations improve', '/relations set', '/merge', '/yesman', '/advisor', '/summit', '/editor')
+USAGE_SP = {'surrender': 'Uso: /surrender <país> <vencedor> [región, ...]',
+            'independence': 'Uso: /independence <país> <nación nueva del escenario> [región, ...]',
+            'alliance force': 'Uso: /alliance force <país que entra> <país de la alianza>'}
 
 
 CODE = {f: os.path.getmtime(f) for f in (os.path.abspath(__file__), os.path.abspath(ai_player.__file__))}
@@ -1589,6 +1596,37 @@ def relation(bot, a, b):
     if cid < 0:
         raise RuntimeError('no encuentro el país %s' % a)
     return cid, int(val.group(1)) if val else 500      # a neutral relation (500) isn't listed in the report
+
+
+def status_briefing(bot, country, hint=()):
+    """What multiplayer's Bot.briefing() leaves on the bot for /status and /alliance leave (single player never runs
+    it), read now for 'country': alliances {obj: {name, leader, members}}, enemies (names), unit_count."""
+    names = {str(v): k for k, v in (getattr(bot, '_country_ids', None) or {}).items()}
+    cid = str(bot.country_id(country))
+    names[cid] = country
+
+    def name_ids(ids):      # ids not read yet: asked (and kept), the chat's nations first
+        missing = set(ids) - set(names)
+        for n in itertools.chain(hint, bot.nations()):
+            if not missing:
+                break
+            i = str(bot.country_id(n))
+            names.setdefault(i, n)
+            missing.discard(i)
+    bot.alliances = {}
+    for a, (_, ids, objs) in bot.alliance_map().items():
+        if cid in ids:
+            name_ids(ids)
+            # the founder (bOwner) leads, else a principal member, as in Bot.briefing
+            lead = min(((q.get('bOwner') != 'true', q.get('bPrincipal') != 'true',
+                         names.get(q.get('nCountryID')) or q.get('strINITCountryName') or '?')
+                        for q in (bot.fixed(m) for m in objs)), default=(0, 0, '?'))[2]
+            bot.alliances[a] = {'name': bot.prop(a, 'strDisplayName') or 'su alianza',
+                                'members': alliance_members(bot, country, hint), 'leader': lead}
+    enemies = bot.war_sides()[1]
+    name_ids(enemies)
+    bot.enemies = sorted(names.get(i) or 'país %s' % i for i in enemies)
+    bot.unit_count = len(bot.refs(bot._data(), 'objUnits'))
 
 
 def exact_nations(bot, words):
@@ -1950,7 +1988,7 @@ def regions_line(bot, country, cap=20):
 def resource_names(bot):
     """The game's resource names, from a Country's objResources (read once)."""
     if not getattr(bot, '_resource_names', None):
-        country = bot.obj_id(bot.prop(bot._me(), 'objCountry') or '')
+        country = bot.obj_id(bot.prop(getattr(bot, '_me', bot.player)(), 'objCountry') or '')      # MP Bot: no _me
         bot._resource_names = [n for n in (bot.prop(r, 'strName') for r in bot.refs(country, 'objResources')) if n]
     return bot._resource_names
 
@@ -2156,7 +2194,9 @@ def command(bot, oid, human, text, as_country=None):
     /yesman on, as in multiplayer. The reply is written in the chat as that nation."""
     text = nospace_nations(text, bot.nations())      # '/troops move United States Israel' splits right
     if text.split()[0].lower() in ('/help', '/ayuda'):
-        bot.write(oid, 'Chat', HELP + ' ' + ai_player.HELP.replace('<yo>', '<pais CPU>'))
+        more = ' | '.join(e for e in ai_player.HELP.split(' | ') if not e.startswith(HELP_SP_DONE))
+        bot.write(oid, 'Chat', HELP + ' ' + more.replace('Comandos: ', 'Comandos de cada país CPU: ')
+                  .replace('<yo>', '<pais CPU>'))
         return
     m = re.match(r'/relations\s+(improve|reset|set)\b(.*)$', text.strip(), re.I)
     if m:
@@ -2170,22 +2210,19 @@ def command(bot, oid, human, text, as_country=None):
         if not give_regions(bot, oid, [m.group(1).replace('_', ' ').strip('"')], to, as_country):
             bot.log('did', {'command': text, 'as': as_country})
             return 'Hecho: transfer territory.'
-    m = re.match(r'/alliance\s+force\s+(\S+)\s+(\S+)\s*$', text.strip(), re.I)
-    if m:
-        reply = alliance_force(bot, oid, human, m.group(1), m.group(2))
-        bot.write(oid, 'Chat', reply)
-        bot.log('did', {'command': text, 'reply': reply})
-        return reply
-    m = re.match(r'/surrender\s+(\S+)\s+(\S+)(.*)$', text.strip(), re.I)
-    if m:
-        found = exact_nations(bot, [m.group(1).replace('_', ' '), m.group(2).replace('_', ' ')])
-        reply = found if isinstance(found, str) else surrender(bot, oid, found[0], found[1], human, m.group(3))
-        bot.write(oid, 'Chat', reply)
-        bot.log('did', {'command': text, 'reply': reply})
-        return reply
-    m = re.match(r'/independence\s+(\S+)\s+(\S+)(.*)$', text.strip(), re.I)
-    if m:
-        reply = independence(bot, oid, m.group(1), m.group(2), m.group(3))
+    m = re.match(r'/(alliance\s+force|surrender|independence)\b(.*)$', text.strip(), re.I)
+    if m:      # host tools: '/surrender <a> <b> [regions]', '/independence <a> <b> [regions]', '/alliance force <a> <b>'
+        name, p = ' '.join(m.group(1).lower().split()), m.group(2).split(None, 2)
+        if len(p) < 2 or (name == 'alliance force' and len(p) > 2):
+            reply = USAGE_SP[name]
+        elif name == 'alliance force':
+            reply = alliance_force(bot, oid, human, p[0], p[1])
+        elif name == 'independence':
+            reply = independence(bot, oid, p[0], p[1], p[2] if len(p) > 2 else '')
+        else:
+            found = exact_nations(bot, [p[0].replace('_', ' '), p[1].replace('_', ' ')])
+            reply = found if isinstance(found, str) else surrender(bot, oid, found[0], found[1], human,
+                                                                   p[2] if len(p) > 2 else '')
         bot.write(oid, 'Chat', reply)
         bot.log('did', {'command': text, 'reply': reply})
         return reply
@@ -2193,7 +2230,7 @@ def command(bot, oid, human, text, as_country=None):
     if m:
         found = exact_nations(bot, split_args(m.group(1)))
         if isinstance(found, str) or len(found) != 2:
-            reply = found if isinstance(found, str) else 'Usage: /merge <country that joins> <country it joins>'
+            reply = found if isinstance(found, str) else 'Uso: /merge <país que se une> <país al que se une>'
         else:
             reply = annex(bot, found[0], found[1], forced=bool(as_country) or getattr(bot, 'yesman', False))
         bot.write(oid, 'Chat', reply)
@@ -2207,6 +2244,10 @@ def command(bot, oid, human, text, as_country=None):
         return reply
     named = [c for c in bot.named(text) if c in bot.cpus()]
     members = [m for m in bot.members(oid) if m in bot.cpus()]
+    if text.split()[0].lower() in ('/accept', '/reject'):
+        # '/accept Argentina' names the proposer: the chat's other CPU member, the one it was offered to, answers
+        # shortcut: the first such member; with several CPU nations in one chat, /accept <id> picks the right one
+        members, named = [m for m in members if m not in named] or members, []
     cpu = as_country or (named or members or [None])[0]
     if cpu is None and text.split()[0].lower() not in ('/yesman', '/parlanchin', '/chatty'):
         bot.write(oid, 'Chat', 'Indica el país CPU que actúa, p. ej. /alliance join Francia Germany.')
@@ -2215,18 +2256,23 @@ def command(bot, oid, human, text, as_country=None):
     try:
         if cpu:
             bot.cfg['country'], bot.acting = cpu, cpu
-            try:
-                bot.allies = bot.war_sides()[0]      # its alliance partners: they may give it orders
+            hint = [human] + bot.members(oid)
+            try:      # its alliance partners, by name (chat_command compares the player's name): they may give it orders
+                bot.allies = set(alliance_members(bot, cpu, hint)) - {cpu}
             except Exception:
                 bot.allies = set()
+            if re.match(r'/(status|alliance\s+leave)\b', text.strip(), re.I):
+                status_briefing(bot, cpu, hint)
         if as_country:
             bot.yesman = True       # the nation itself agreed (LLM decision): no allies-only check
         reply = ai_player.chat_command(bot, human, text)
     except Exception as e:
-        reply = 'Error: %s' % str(e)[:200]
-        bot.log('act_error', {'command': text, 'error': reply})
+        bot.log('act_error', {'command': text, 'error': str(e)[:300]})
+        reply = getattr(e, 'note', None) or 'Error: %s' % str(e)[:200]      # an AI provider's: its short note
     finally:
         bot.cfg['country'], bot.acting = human, None
+        for k in ('alliances', 'enemies', 'unit_count'):      # briefing(): read for this command only
+            bot.__dict__.pop(k, None)
         if as_country:
             bot.yesman = yesman
     # kept across restarts (only on /yesman: for a guest's commands bot.yesman is off for the moment)
@@ -2359,18 +2405,20 @@ assert unseen(_l, mark(_l)) == []
 CHAT_KEEP, CHAT_TRIM_AT = 4, 8     # a chat longer than CHAT_TRIM_AT lines is cut to its last CHAT_KEEP
 
 
-def trim_chat(bot, oid, seen):
-    """Cuts a long chat to its last CHAT_KEEP lines right after we answered it (every read of strBigChat returns
-    the whole text): one ActAlterPropertyImmed with bAppend false, built from a read made just before, so a line
-    typed meanwhile is kept unless it lands in that one frame."""
+def trim_chat(bot, oid, seen, first=None):
+    """Cuts a long chat to its last CHAT_KEEP lines before we answer its new lines (every read of strBigChat returns
+    the whole text; our reply is written after, so it is never cut): one ActAlterPropertyImmed with bAppend false,
+    built from a read made just before, so a line typed meanwhile is kept unless it lands in that one frame.
+    'first' = index of the first line of this pass (the message being answered): it and every later line stay."""
     if getattr(bot, '_chat_len', {}).get(oid, 0) <= CHAT_TRIM_AT:
-        return      # short at our last read (our own answer lines aren't counted: a few more is fine)
+        return      # short at our last read
     text = bot.prop(oid, 'strBigChat') or ''
     raw = text.split(chr(10))
     starts = [i for i, l in enumerate(raw) if LINE.match(l)]
-    if len(starts) <= CHAT_TRIM_AT:
+    cut = len(starts) - CHAT_KEEP if first is None else min(len(starts) - CHAT_KEEP, first)
+    if len(starts) <= CHAT_TRIM_AT or cut <= 0:
         return
-    kept = chr(10).join(raw[starts[-CHAT_KEEP]:]).replace('"', "'")
+    kept = chr(10).join(raw[starts[cut]:]).replace('"', "'")
     bot.send_action('ActAlterPropertyImmed', {'nGOID': bot.gid(oid), 'strPropName': 'strBigChat', 'bAppend': False,
                                               'strNewValue': kept})
     seen[oid] = mark(parse_chat(None, kept))
@@ -2405,8 +2453,14 @@ def handle_chat(bot, oid, seen):
     """New lines of any human in this chat: each author is answered in turn (in a multiplayer game we host,
     the other players talk and negotiate with the CPU nations too)."""
     lines = bot.chat_lines(oid)
-    groups = by_author(unseen(lines, seen.get(oid)), bot.humans())
+    fresh = unseen(lines, seen.get(oid))
+    groups = by_author(fresh, bot.humans())
     seen[oid] = mark(lines)
+    if groups:      # before we answer: the trim never cuts the reply (or the message) of this pass
+        try:
+            trim_chat(bot, oid, seen, len(lines) - len(fresh))
+        except Exception as e:      # a long chat stays long: the answer is what matters
+            bot.log('act_error', {'trim_chat': oid, 'error': str(e)[:200]})
     for i, (author, new) in enumerate(groups):
         yesman = getattr(bot, 'yesman', False)
         if author != bot.host:
@@ -2416,10 +2470,6 @@ def handle_chat(bot, oid, seen):
         try:
             answer(bot, oid, author, bot.chat_lines(oid) if i else lines, new, seen)
         finally:
-            try:
-                trim_chat(bot, oid, seen)
-            except Exception as e:      # a long chat stays long: the answer is what matters
-                bot.log('act_error', {'trim_chat': oid, 'error': str(e)[:200]})
             bot.flush_actions()
             bot.con.__dict__['burst_from'] = None
             bot.log('burst', {'reads': getattr(bot.con, 'count', 0) - n0, 'by': author,
@@ -2435,20 +2485,26 @@ def answer(bot, oid, human, lines, new, seen):
     cmds = [t.strip() for t in new if t.strip().startswith('/')]
     new = [t for t in new if not t.strip().startswith('/')]
     for c in cmds:                       # the multiplayer bot's commands, run locally (no LLM), in any chat
-        if human != bot.host and c.split()[0].lower() in HOST_ONLY:
-            bot.write(oid, 'Chat', '%s: %s solo lo puede usar el anfitrión de la partida (%s).' % (
-                human, c.split()[0], bot.host))
-            bot.log('ignored_call', {'command': c, 'by': human, 'reason': 'host only'})
-        elif re.match(r'/(chat|summit)\b', c, re.I):
-            new_chat(bot, oid, human, c, summit=c.lower().startswith('/summit'))
-        elif re.match(r'/advisor\b', c, re.I):
-            advisor(bot, oid, human, c)
-        elif re.match(r'/editor\b', c, re.I):
-            editor(bot, oid, human, c)
-        elif re.match(r'/(order|orden)\b', c, re.I):
-            order(bot, oid, human, lines, c.split(None, 1)[1] if len(c.split(None, 1)) > 1 else '')
-        else:
-            command(bot, oid, human, c)
+        try:      # one failing command reports in the chat; the next ones still run
+            if human != bot.host and c.split()[0].lower() in HOST_ONLY:
+                bot.write(oid, 'Chat', '%s: %s solo lo puede usar el anfitrión de la partida (%s).' % (
+                    human, c.split()[0], bot.host))
+                bot.log('ignored_call', {'command': c, 'by': human, 'reason': 'host only'})
+            elif re.match(r'/(chat|summit)\b', c, re.I):
+                new_chat(bot, oid, human, c, summit=c.lower().startswith('/summit'))
+            elif re.match(r'/advisor\b', c, re.I):
+                advisor(bot, oid, human, c)
+            elif re.match(r'/editor\b', c, re.I):
+                editor(bot, oid, human, c)
+            elif re.match(r'/(order|orden)\b', c, re.I):
+                order(bot, oid, human, lines, c.split(None, 1)[1] if len(c.split(None, 1)) > 1 else '')
+            else:
+                command(bot, oid, human, c)
+        except OSError:
+            raise                        # the game was closed
+        except Exception as e:
+            bot.log('act_error', {'command': c, 'error': str(e)[:300]})
+            bot.write(oid, 'Chat', getattr(e, 'note', None) or 'Error: %s' % str(e)[:200])   # AI provider: its note
     if not new:
         seen[oid] = mark(bot.chat_lines(oid))
         return
@@ -2463,12 +2519,24 @@ def answer(bot, oid, human, lines, new, seen):
         at = any(m in bot.humans() and m != human for m in members)
         talk = [c for c in bot.named(' '.join(new), at=at) if c in cpu_set]
         if talk:
-            think(bot, oid, human, talk, lines, new, talk_only=True)
+            replying(bot, oid, lambda: think(bot, oid, human, talk, lines, new, talk_only=True))
             seen[oid] = mark(bot.chat_lines(oid))
         return              # nobody named: silence (the help is in /help)
     else:
-        think(bot, oid, human, cpus, lines, new)
+        replying(bot, oid, lambda: think(bot, oid, human, cpus, lines, new))
     seen[oid] = mark(bot.chat_lines(oid))      # our own answers are not new
+
+
+def replying(bot, oid, fn):
+    """fn() (the nations' answer); if it fails (AI provider down or over its limit...) the chat says so instead of
+    staying silent. The message is not retried: a daily limit would repeat it on every poll."""
+    try:
+        fn()
+    except OSError:
+        raise                        # the game was closed
+    except Exception as e:
+        bot.log('act_error', {'answer': str(e)[:300]})
+        bot.write(oid, 'Chat', getattr(e, 'note', None) or ai_player.NO_REPLY)
 
 
 # --- what the game remembers between sessions: pending demands, per-nation memory, summit chats ------------------

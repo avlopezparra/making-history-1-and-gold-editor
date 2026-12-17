@@ -27,13 +27,14 @@ The game writes its errors with `OutputDebugString`, not to a file. Capture them
 | `"COUNTRYTYPE_MINOR" is not valid … eCountryType` | Invalid enum | PLAYABLE / FEATURED / NON_FEATURED (Save fixes it) |
 | `"SID.…" is not valid … sidShortDescription` | Missing string | Add the SID to `<scenario>\game\stringTable.xml` (empty text is fine; Save creates it) |
 | `projects which didn't ever have their pre-reqs met: X` → research state fails | Completed project with an uncompleted prerequisite | Complete the prereqs or set bCompletedByDefault (Save completes them) |
+| `Error creating game`, stops at InitSharedData; log names a Gold-only type (`ActEstablishCountry`, `PlayEventUnitCompleted`, `nLandDefenseHitPercent is not defined in type`) | Gold scenario copied to MH1, or converted with a converter older than 4.4 | Convert with `convert_scenario.py --a mh1` (4.4+); check with `--comprobar` |
 | Research setup aborts after MH1<->Gold copy | Production retired by two projects | `convert_scenario.py` sets `bMayAlreadyBeUnavailable`; convert instead of copying |
 | `Error loading area map data for map W` → `Couldn't find area map` | `strMapName` points to a pack not installed in this game | Install/port the pack (`regionpacks.md`), or switch the scenario to another pack and Adapt |
 | Map without political colours or icons | Empty `strMapViewsName` | `UnifiedMapViews` (the converter sets it) |
 | Units not drawn / sprite table rejected | MKD tables name sprites the scenario's sprite libraries lack | convert with `convert_scenario.py`; the 3D model editor adds missing game sprites |
 | Sea region red, game closes when clicked | Sea with u_flag 0 | u_flag = 1 on every sea (`map-format.md`) |
 | Region invisible / unselectable | Clockwise triangles in regions.nts | **Install** normalises; `fix_region_types.py` on the project |
-| Border lines shooting to (0,0) | Zero-length steps / non-shared edges in borders.brd | Re-save from the editor; check with `python -I tools/check_map.py <orig xml> <new xml>` |
+| Border lines shooting to (0,0) | Zero-length steps / non-shared edges in borders.brd | Re-save from the editor; check with `python tools/check_map.py <orig pack> <new pack>` |
 | Game starts but a turn never ends; log «Couldn't find ID of player country», «Can't find player … ActAlterProperty» | Event action without strPlayer, or an event changing an object property | Validate → **Set strPlayer on all actions**; remove the property change (`events.md`) |
 | A starting war disappears | A country of the war is in an alliance the war does not name | Put that alliance on its side (Validate flags it) |
 | Scenario list / HUD shows a garbled date (MH1) | Start date before 1601 | Start in 1601 or later |

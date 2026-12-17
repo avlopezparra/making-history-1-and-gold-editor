@@ -84,6 +84,15 @@
   // a language other than English (Russian…): the dictionary and patterns above are English; everything comes from i18n_<lang>.json
   const L = lang(), TR = L !== 'es';
   if (TR && L !== 'en') { for (const k in EN) delete EN[k]; PATTERNS.length = 0; }
+  // the server builds some texts in its own language (idioma.json): tell it this page's one before the first request
+  // (localStorage is per origin, so another port or 127.0.0.1 vs localhost may have left a different one); unset = leave it
+  try {
+    if (localStorage.getItem('mh-lang')) {
+      const x = new XMLHttpRequest(); x.open('POST', '/api/lang', false); x.setRequestHeader('Content-Type', 'application/json');
+      if (window.MH_TOKEN) x.setRequestHeader('X-MH-Token', window.MH_TOKEN);   // POSTs need the page token (editor_server TOKEN_JS)
+      x.send(JSON.stringify({ lang: L }));
+    }
+  } catch (e) {}
   if (TR) {
     try {
       const x = new XMLHttpRequest(); x.open('GET', '/i18n_' + L + '.json', false); x.send();
@@ -98,13 +107,18 @@
         const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         // word boundary only where the phrase starts/ends with a letter or digit («(texto)» or «texto:» also match)
         const W = /[\p{L}\p{N}]/u;
-        const bound = k => (W.test(k[0]) ? '(?<![\\p{L}\\p{N}])' : '') + escRe(k) + (W.test(k[k.length - 1]) ? '(?![\\p{L}\\p{N}])' : '');
+        // a key starting in lower case also matches with a capital first letter (sentence start: «La región de la capital (X) …»)
+        const first = c => (c !== c.toUpperCase() && c.toUpperCase().length === 1 ? '[' + c + c.toUpperCase() + ']' : escRe(c));
+        const bound = k => (W.test(k[0]) ? '(?<![\\p{L}\\p{N}])' : '') + first(k[0]) + escRe(k.slice(1)) + (W.test(k[k.length - 1]) ? '(?![\\p{L}\\p{N}])' : '');
         if (keys.length) PHRASE_RE = new RegExp(keys.map(bound).join('|'), 'gu');
         // phrases with «{}» slots for data, like SHAPES in scenario_i18n.py («Ciudad {} creada en {}» -> «City {} created in {}»;
         // in the translation, {1} {2}… if the order changes). Those with more fixed text first, and those starting and ending in fixed text
         // before those with a slot at one end. [longest fixed piece (quick filter), expression, translation]
         const fixed = k => k.replace(/\{\}/g, '').length, ends = k => k.startsWith('{}') + k.endsWith('{}');
-        SHAPES = Object.keys(ext).filter(k => ext[k] && isShape(k)).sort((a, b) => ends(a) - ends(b) || fixed(b) - fixed(a))
+        // number-only phrases («2 de 2»): as a {} shape they would also catch names like «Costa de Marfil»
+        const NUM = { '{} de {}': /^(\d+) de (\d+)$/ };
+        if (L !== 'en') for (const k in NUM) if (ext[k]) PATTERNS.push([NUM[k], (m, ...g) => { let i = 0; return ext[k].replace(/\{\}/g, () => g[i++]); }]);
+        SHAPES = Object.keys(ext).filter(k => ext[k] && isShape(k) && !NUM[k]).sort((a, b) => ends(a) - ends(b) || fixed(b) - fixed(a))
           .map(k => [k.split('{}').reduce((a, b) => (b.length > a.length ? b : a), ''), new RegExp('^' + k.split('{}').map(escRe).join('(.*?)') + '$', 's'), ext[k],   // an empty slot is fine (`${x ? ' (…)' : ''}`)
             ends(k) === 2 ? fixed(k) : 0]);
       }
@@ -117,6 +131,8 @@
     if (m && EN[m[1]]) return EN[m[1]] + m[2];
     const b = t.match(/^([•·→–—-] )(.+)$/);        // list items in warnings («• Región X: …»)
     if (b) { const q = whole(b[2], shapes); if (q != null) return b[1] + q; }
+    const nb = t.match(/^(\d+ · )(.+)$/);         // value and its word («300 · malas», Diplomacy tab)
+    if (nb) { const q = whole(nb[2], shapes); if (q != null) return nb[1] + q; }
     for (const [re, to] of PATTERNS) if (re.test(t)) return t.replace(re, to);
     if (shapes) for (const [needle, re, to, loose] of SHAPES) {
       if (!t.includes(needle)) continue;
@@ -131,7 +147,8 @@
   // unambiguous single words left between already translated pieces («. Clic: …», «… Falta «Guardar».»)
   const words = x => x.replace(/(?<![\p{L}])Clic(?![\p{L}])/gu, 'Click').replace(/Falta «Guardar»\.?/g, 'Remember to «Save».')
     .replace(/\(desde ([^()]+)\)/g, '(from $1)').replace(/\(controla ([^()]+)\)/g, '(controlled by $1)');   // inside lists («A (desde B), C»)
-  const phrases = x => (PHRASE_RE ? x.replace(PHRASE_RE, k => PHRASES[k] || k) : x);
+  const lowFirst = k => k[0].toLowerCase() + k.slice(1), capFirst = v => v[0].toUpperCase() + v.slice(1);
+  const phrases = x => (PHRASE_RE ? x.replace(PHRASE_RE, k => PHRASES[k] || (PHRASES[lowFirst(k)] ? capFirst(PHRASES[lowFirst(k)]) : k)) : x);
   const tr = s => {
     if (!s) return s;
     const t0 = s.trim(); if (!t0) return s;
@@ -163,6 +180,9 @@
     return s.replace(t0, words(r));
   };
   window.mhTr = s => (TR ? tr(s) : s);   // for texts set without going through the observed DOM
+  // server notes shown in one text: each translated on its own before joining («a; b. Falta «Guardar».» as one text matches
+  // no whole sentence of the dictionary, and a note of two sentences is split before its own entry is tried)
+  window.mhNotes = (notes, sep = '; ') => (notes || []).map(n => (n == null ? '' : window.mhTr(String(n)))).join(sep);   // null/undefined -> '' as Array.join
   // in-page dialog with several (translated) buttons, shared by every page: [[value, label, primary], ...] -> value or null.
   // Used instead of an OK-only alert when the editor can offer the fix itself.
   window.mhChoice = (msg, buttons) => {
@@ -260,7 +280,7 @@
       (slot || bar).appendChild(credits());
       // editor de regiones (#creditsSlot): Discord, debajo GameBanana y debajo Actualizaciones; en el de escenarios, en fila: GameBanana · Discord · Actualizaciones
       const box = document.createElement('span');
-      box.style.cssText = slot ? 'display:flex;flex-direction:column;gap:2px;margin-left:6px' : 'display:inline-flex;gap:6px;align-items:center';
+      box.style.cssText = slot ? 'display:flex;flex-direction:column;gap:2px;margin-left:6px' : 'display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center';
       if (slot) box.append(discord(), hub(), updBtn()); else box.append(hub(), discord(), updBtn());
       (slot || bar).appendChild(box);
       if (slot) {     // the three stacked no taller than the bar's «Ver / propiedad» button
@@ -278,7 +298,7 @@
     else { Object.assign(sel.style, { position: 'fixed', right: '8px', bottom: '8px', zIndex: 9999 }); document.body.appendChild(sel); }
   }
   // credits, Discord (news and updates) and where to report bugs
-  const VERSION = '4.3';
+  const VERSION = '4.4';
   const DISCORD = 'https://discord.com/invite/gFJyCjWEnr', BUGS = 'alopezcl@protonmail.com',
     UPDATES = 'https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/', HUB = 'https://gamebanana.com/games/6530';
   // separate «Join Discord» button, in Discord purple
@@ -298,8 +318,9 @@
   async function checkUpdates(manual) {
     const en = lang() === 'en';
     if (!manual) { try { const last = +localStorage.getItem('mh-upd-checked') || 0; if (Date.now() - last < 864e5) return; localStorage.setItem('mh-upd-checked', Date.now()); } catch (e) {} }
-    let rel;
-    try { rel = await (await fetch('https://api.github.com/repos/avlopezparra/making-history-1-and-gold-editor/releases/latest')).json(); } catch (e) { rel = null; }
+    let rel = null;
+    if (manual || navigator.onLine !== false)          // offline: no request at all; otherwise give up after 5 s
+      try { rel = await (await fetch('https://api.github.com/repos/avlopezparra/making-history-1-and-gold-editor/releases/latest', { signal: AbortSignal.timeout(5000) })).json(); } catch (e) { rel = null; }
     const tag = rel && rel.tag_name;
     if (!tag) { if (manual) alert(en ? 'Could not check for updates (no connection or no releases yet).' : 'No se pudo buscar actualizaciones (sin conexión o aún no hay versiones publicadas).'); return; }
     if (!newer(tag, VERSION)) { if (manual) alert((en ? 'You have the latest version (' : 'Tienes la última versión (') + VERSION + ').'); return; }
@@ -330,7 +351,7 @@
         d = document.createElement('dialog'); d.id = 'mhCredits';
         d.style.cssText = 'border:1px solid #888;border-radius:10px;max-width:420px;font:14px system-ui,sans-serif;background:var(--panel,#fff);color:var(--ink,#111)';
         d.innerHTML = `<h3 style="margin-top:0">Making History Editor ${VERSION}</h3>
-          <p style="margin-top:-6px;opacity:.75">${en ? 'Version ' : 'Versión '}${VERSION}</p>
+          <p style="margin-top:-6px;opacity:.75"><span>${en ? 'Version' : 'Versión'}</span> ${VERSION}</p>
           <p>${en ? 'Made by' : 'Hecho por'} <b>Alejandro Víctor López Parra</b> @avlopezparra, 2026</p>
           <p><a href="${UPDATES}" target="_blank" rel="noopener">${en ? 'Check for updates' : 'Buscar actualizaciones'}</a> · <a href="${DISCORD}" target="_blank" rel="noopener">${en ? 'Join the Discord' : 'Únete al Discord'}</a></p>
           <p><a href="${HUB}" target="_blank" rel="noopener">${en ? 'GameBanana hub of the game' : 'Hub del juego en GameBanana'}</a> · ${en ? 'upload your regionpacks and scenarios' : 'sube tus regionpacks y escenarios'}</p>
@@ -388,6 +409,7 @@
       timer = null; if (!queue.length || sending) return;
       const entries = queue.splice(0, 50); sending = true;
       fetch('/api/log', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries }) })
+        .then(r => r.text())          // read the reply: an unread body leaves the request open in Chromium (never «finished»)
         .catch(() => {}).finally(() => { sending = false; if (queue.length) timer = setTimeout(flush, 2000); });
     };
     const put = (level, msg, stack) => {

@@ -12,7 +12,7 @@ from scenario_core import prop, objs
 
 GROUPS = ('Army', 'AirForce', 'Fleet')
 DONE = 'RESEARCH_COMPLETED'
-_last = []          # [(element, previous state or None if created)] of the last apply()
+_last = {}          # {scenario dir: [(element, previous state or None if created)]} of its last apply()
 
 
 def _links(s):
@@ -107,20 +107,20 @@ def apply(s, items):
             st.attach(o, pd, index=(last[-1] + 1) if last else None)
             refs[t] = o
             changed.append((o, None))
-    _last[:] = changed
+    _last[s.dir] = changed
     return ['%d investigaciones completadas en %d países' % (len(changed), len({it['country'] for it in items}))]
 
 
 def undo(s):
     st = s.s
-    for o, old in reversed(_last):
+    changes = _last.pop(s.dir, [])
+    for o, old in reversed(changes):
         if old is None:
             if o in st.parent:
                 st.remove(o)
         else:
             st.set_prop(o, 'eResearchState', old)
-    n = len(_last)
-    _last[:] = []
+    n = len(changes)
     return ['%d cambios de investigación deshechos' % n]
 
 

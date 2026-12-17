@@ -13,6 +13,7 @@ Column CC starts at -180 longitude; row RR at 105 latitude going south (down to 
 import io
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from PIL import Image, ImageFilter
 
@@ -22,6 +23,7 @@ COLS, ROWS = 24, 13
 LON0, LAT0 = -180.0, 105.0
 WORLD = (-180.0, -90.0, 180.0, 105.0)
 Image.MAX_IMAGE_PIXELS = None
+MAX_WORKERS = 4                     # background import: peak memory grows ~150 MB per worker
 
 
 def _tiles(bbox):
@@ -70,37 +72,52 @@ def import_image(project, data, bbox, log=print):
         raise ValueError('zona demasiado grande')
     big = img.resize((W, H), Image.LANCZOS) if img.size != (W, H) else img
     c0, c1, r0, r1 = _tiles(bbox)
-    written = []
     os.makedirs(project.tiles, exist_ok=True)
+    jobs = []
     for c in range(c0, c1 + 1):
         for r in range(r0, r1 + 1):
             tx0, ty1 = LON0 + c * TILE_DEG, LAT0 - r * TILE_DEG          # top-left corner of the tile
             # part of the image falling in this tile (in tile and image pixels)
             ix0 = max(tx0, x0); ix1 = min(tx0 + TILE_DEG, x1)
             iy1 = min(ty1, y1); iy0 = max(ty1 - TILE_DEG, y0)
-            if ix1 <= ix0 or iy1 <= iy0:
-                continue
-            px0, py0 = int(round((ix0 - tx0) * ppd)), int(round((ty1 - iy1) * ppd))
-            px1, py1 = int(round((ix1 - tx0) * ppd)), int(round((ty1 - iy0) * ppd))
-            sx0, sy0 = int(round((ix0 - x0) * ppd)), int(round((y1 - iy1) * ppd))
-            piece = big.crop((sx0, sy0, sx0 + (px1 - px0), sy0 + (py1 - py0)))
-            base = _tile_rgba(project, c, r)
-            alpha = base.getchannel('A')
-            rgb = base.convert('RGB')
-            rgb.paste(piece, (px0, py0))
-            tile = rgb.copy()
-            tile.putalpha(alpha)
-            for lv in range(MIPS + 1):
-                s = SIZE >> lv
-                im = tile if lv == 0 else tile.resize((s, s), Image.LANCZOS)
-                blob = encode_blocks(im)
-                if len(blob) != s * s:
-                    raise ValueError('codificación DXT5 inesperada (%d bytes para %d px)' % (len(blob), s))
-                with open(os.path.join(project.tiles, tile_name(c, r, lv)), 'wb') as f:
-                    f.write(blob)
-            written.append('%02d-%02d' % (c, r))
-            log('fondo: tile %02d-%02d' % (c, r))
-    return written
+            if ix1 > ix0 and iy1 > iy0:
+                jobs.append((c, r, ix0, ix1, iy0, iy1, tx0, ty1))
+
+    def one(job):
+        c, r, ix0, ix1, iy0, iy1, tx0, ty1 = job
+        px0, py0 = int(round((ix0 - tx0) * ppd)), int(round((ty1 - iy1) * ppd))
+        px1, py1 = int(round((ix1 - tx0) * ppd)), int(round((ty1 - iy0) * ppd))
+        sx0, sy0 = int(round((ix0 - x0) * ppd)), int(round((y1 - iy1) * ppd))
+        piece = big.crop((sx0, sy0, sx0 + (px1 - px0), sy0 + (py1 - py0)))
+        base = _tile_rgba(project, c, r)
+        alpha = base.getchannel('A')
+        rgb = base.convert('RGB')
+        rgb.paste(piece, (px0, py0))
+        tile = rgb.copy()
+        tile.putalpha(alpha)
+        for lv in range(MIPS + 1):
+            s = SIZE >> lv
+            im = tile if lv == 0 else tile.resize((s, s), Image.LANCZOS)
+            blob = encode_blocks(im)
+            if len(blob) != s * s:
+                raise ValueError('codificación DXT5 inesperada (%d bytes para %d px)' % (len(blob), s))
+            with open(os.path.join(project.tiles, tile_name(c, r, lv)), 'wb') as f:
+                f.write(blob)
+        return '%02d-%02d' % (c, r)
+
+    # numpy and PIL release the GIL; workers bounded because each tile holds ~150 MB of float64 blocks
+    done = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(MAX_WORKERS, os.cpu_count() or 1, len(jobs)))) as ex:
+        futs = {ex.submit(one, j): (j[0], j[1]) for j in jobs}
+        try:
+            for f in as_completed(futs):
+                done[futs[f]] = f.result()                # a worker's exception is re-raised here, to the caller
+                log('fondo: tile %s' % done[futs[f]])      # progress from this thread, in completion order
+        except BaseException:
+            for f in futs:
+                f.cancel()
+            raise
+    return [done[k] for k in sorted(done)]
 
 
 # ------------------------------------------------------------------ export background and borders separately

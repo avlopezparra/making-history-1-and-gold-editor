@@ -696,22 +696,29 @@ def _table_entries(path, kind):
     return res
 
 
-def icon_path_to_rel(scen, v):
-    """fileIcon6464 value from the table -> file path (scenario first, content after)."""
-    if not v:
-        return None
-    v = v.replace('\\', '/')
-    m = re.search(r'ui/art/(.*)$', v, re.I)
+def ui_art_file(scen_path, v, ui_dir):
+    """File value of a ui table (../../../ui/art/..., /../Modern Europe/system/ui/art/..., or the game tables' own
+    art\\2D\\... relative to ui) -> existing file as the game finds it: <scenario>/ui/art/<rest> overrides
+    <ui_dir>/art/<rest>. None if the value has no (ui/)art/ or neither exists."""
+    m = re.search(r'(?:^|ui/)art/(.*)$', (v or '').replace('\\', '/'), re.I)
     if not m:
         return None
-    tail = m.group(1)
-    p = os.path.join(scen_dir(scen), 'ui', 'art', tail)
-    if os.path.exists(p):
-        return os.path.relpath(p, scenario_core.SCEN_ROOT)
-    p = os.path.join(content_ui(), 'art', tail)
-    if os.path.exists(p):
-        return '@ui/art/' + tail
+    for base in (os.path.join(scen_path, 'ui'), ui_dir):
+        p = os.path.join(base, 'art', m.group(1))
+        if os.path.exists(p):
+            return p
     return None
+
+
+def icon_path_to_rel(scen, v):
+    """fileIcon6464 value from the table -> file path (scenario first, content after)."""
+    d = scen_dir(scen)
+    p = ui_art_file(d, v, content_ui())
+    if not p:
+        return None
+    if p.startswith(os.path.join(d, 'ui', '')):
+        return os.path.relpath(p, scenario_core.SCEN_ROOT)
+    return '@ui/art/' + os.path.relpath(p, os.path.join(content_ui(), 'art')).replace('\\', '/')
 
 
 def research_entries(scen):
@@ -728,10 +735,23 @@ def research_entries(scen):
     return {}, None
 
 
+def _shared_data(d, base):
+    """The scenario's sharedData file as the game loads it: its own copy, else the one scenario.xml points to
+    (../../ScenarioDefaults/...), else the game's ScenarioDefaults."""
+    own = os.path.join(d, base)
+    if os.path.exists(own):
+        return own
+    import scenario_layers
+    for _, p in scenario_layers.shared_refs(d):
+        if os.path.basename(p).lower() == base.lower() and os.path.exists(p):
+            return p
+    return os.path.join(os.path.dirname(os.path.abspath(scenario_core.SCEN_ROOT)), 'ScenarioDefaults', base)
+
+
 def icons_info(scen):
     d = scen_dir(scen)
-    units = _xml_objects(os.path.join(d, 'sharedDataUnitTemplates.xml'), 'UnitTemplate')
-    outs = _xml_objects(os.path.join(d, 'sharedDataFactories.xml'), 'FactoryOutput\\w*')
+    units = _xml_objects(_shared_data(d, 'sharedDataUnitTemplates.xml'), 'UnitTemplate')
+    outs = _xml_objects(_shared_data(d, 'sharedDataFactories.xml'), 'FactoryOutput\\w*')
     res = {}
     for kind, items in (('unit', units), ('output', outs)):
         table = os.path.join(d, 'ui', TABLES[kind][0])
@@ -746,7 +766,7 @@ def icons_info(scen):
         if not x['registered'] and u and u['rel']:
             x['rel'], x['via'] = u['rel'], 'unit'
     rese, where = research_entries(scen)
-    projs = _xml_objects(os.path.join(d, 'sharedDataResearch.xml'), 'ResearchProj(?!ect)\\w*')
+    projs = _xml_objects(_shared_data(d, 'sharedDataResearch.xml'), 'ResearchProj(?!ect)\\w*')
     res['research'] = {'table_in_scenario': where == 'ui',
                        'items': [{'name': n, 'icon': ic or n, 'registered': (ic or n) in rese, 'file': rese.get(ic or n),
                                   'rel': icon_path_to_rel(scen, rese.get(ic or n))} for n, ic in projs]}
@@ -813,6 +833,27 @@ def _insert_research(path, name, filebase):
     return x[:lib.start()] + seg.rstrip() + nl + block + x[end:], 'nueva'
 
 
+def _file_user(entries, name, tail):
+    """Another entry (not name) whose file path ends in tail: writing that file would change its image too."""
+    tail = tail.lower()
+    return next((k for k, v in entries.items() if k != name and (v or '').replace('\\', '/').lower().endswith(tail)), None)
+
+
+def _register_research(d, scen, name, filebase, files, notes):
+    """Adds the MediaPack.xml entry to files (from the game's copy if the scenario has none); refuses a file another uses."""
+    other = _file_user(research_entries(scen)[0], name, '/mediapack/research/%s.tga' % filebase)
+    if other:
+        raise ValueError('el archivo %s.tga ya es la imagen de investigación de %s: elige otro nombre de archivo' % (filebase, other))
+    mp = os.path.join(d, 'ui', 'MediaPack.xml')
+    src = mp
+    if not os.path.exists(mp):
+        src = os.path.join(content_ui(), 'MediaPack.xml')
+        notes.append('MediaPack.xml no existia en el escenario: se copio la del juego')
+    new, how = _insert_research(src, name, filebase)
+    files[mp] = new.encode('utf-8')
+    notes.append('MediaPack.xml: imagen de investigacion %s (%s)' % (name, how))
+
+
 def research_write(p, name):
     """Imagen de investigacion de un proyecto (name = su strIconName) y su entrada en ui/MediaPack.xml."""
     scen = p['scen']
@@ -823,15 +864,7 @@ def research_write(p, name):
     files = {os.path.join(d, 'ui', 'art', '2D', 'MediaPack', 'Research', filebase + '.tga'): tga_bytes(r, {'type': 2, 'bpp': 32, 'desc': 8})}
     notes = []
     if p.get('register', True):
-        mp = os.path.join(d, 'ui', 'MediaPack.xml')
-        if not os.path.exists(mp):
-            src = os.path.join(content_ui(), 'MediaPack.xml')
-            os.makedirs(os.path.dirname(mp), exist_ok=True)
-            shutil.copy2(src, mp)
-            notes.append('MediaPack.xml no existia en el escenario: se copio la del juego')
-        new, how = _insert_research(mp, name, filebase)
-        files[mp] = new.encode('utf-8')
-        notes.append('MediaPack.xml: imagen de investigacion %s (%s)' % (name, how))
+        _register_research(d, scen, name, filebase, files, notes)
     rep = write_files(files, 'investigacion-' + name)
     rep['notes'] = notes
     rep['filebase'] = filebase
@@ -854,7 +887,8 @@ def icon_preview(p):
 
 def icon_write(p):
     scen, kind, name = p['scen'], p['kind'], p['name'].strip()
-    if (kind not in TABLES and kind != 'research') or not re.match(r'^[A-Za-z0-9_]+$', name):
+    # strNames may have spaces ('Siege Tower'); refuse only what breaks the XML attribute or the backup folder name
+    if (kind not in TABLES and kind != 'research') or not name or re.search(r'[<>&"\\/:*?|\x00-\x1f]', name):
         raise ValueError('tipo o nombre no valido')
     if kind == 'research':
         return research_write(p, name)
@@ -870,6 +904,12 @@ def icon_write(p):
         files[os.path.join(d, 'ui', 'art', '2D', 'MediaPack', 'Research', filebase + '.tga')] = tga_bytes(r, fmt)
     notes = []
     if p.get('register', True):
+        for k, (tf, _, _, _) in TABLES.items():     # both tables share unit-template-icons
+            st = os.path.join(d, 'ui', tf)
+            other = _file_user(_table_entries(st if os.path.exists(st) else os.path.join(content_ui(), tf), k),
+                               name, '/unit-template-icons/6464/%s.tga' % filebase)
+            if other:
+                raise ValueError('el archivo %s.tga ya es el icono de %s: elige otro nombre de archivo' % (filebase, other))
         table = os.path.join(d, 'ui', TABLES[kind][0])
         if not os.path.exists(table):
             src = os.path.join(content_ui(), TABLES[kind][0])
@@ -885,13 +925,7 @@ def icon_write(p):
         files[table] = new.encode('utf-8')
         notes.append('%s: entrada %s para %s' % (TABLES[kind][0], how, name))
         if p.get('research'):
-            mp = os.path.join(d, 'ui', 'MediaPack.xml')
-            if os.path.exists(mp):
-                new, how = _insert_research(mp, name, filebase)
-                files[mp] = new.encode('utf-8')
-                notes.append('MediaPack.xml: imagen de investigacion %s (%s)' % (name, how))
-            else:
-                notes.append('el escenario no tiene ui/MediaPack.xml: la imagen de investigacion no se registro')
+            _register_research(d, scen, name, filebase, files, notes)
     rep = write_files(files, 'icono-' + name)
     rep['notes'] = notes
     rep['filebase'] = filebase

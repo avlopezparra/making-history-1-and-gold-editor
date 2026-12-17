@@ -88,7 +88,8 @@ def load(path):
     """path: .fbx file, or its bytes."""
     b = path if isinstance(path, bytes) else open(path, 'rb').read()
     if not b.startswith(b'Kaydara FBX Binary'):
-        raise ValueError('Solo se lee FBX binario: en tu programa 3D exporta el .fbx como «Binary» (no ASCII), o como .glb.')
+        from nif import UserError
+        raise UserError('Solo se lee FBX binario: en tu programa 3D exporta el .fbx como «Binary» (no ASCII), o como .glb.')
     ver = struct.unpack_from('<I', b, 23)[0]
     wide = ver >= 7500
     o = 27

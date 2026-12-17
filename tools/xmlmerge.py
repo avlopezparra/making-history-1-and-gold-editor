@@ -93,11 +93,24 @@ def merge_list(b, o, t):
     return res
 
 
+def type_names(el):
+    """Engine type names an object uses itself: its type, ot* values, {Object:Single:X} in its own properties."""
+    out = {el.get('type', '')}
+    for p in el:
+        if is_prop(p):
+            if (p.get('name') or '').startswith('ot'):
+                out.add(p.get('value') or '')
+            for v in p.attrib.values():
+                out.update(re.findall(r'\{Object:Single:(\w+)\}', v))
+    return out - {''}
+
+
 class Merger:
-    def __init__(self):
+    def __init__(self, unknown=None):
         self.notes = []
         self.stats = Counter()
         self.added = []          # new objects of the target (to scale their values like the scenario)
+        self.unknown = unknown   # name -> True if the target engine does not define that type
 
     def merge(self, b, o, t, path=()):
         """Merged element (new). b may be None (added at once in scenario and target)."""
@@ -155,6 +168,12 @@ class Merger:
                 continue
             if k in bkeys:       # el destino lo quito
                 if canon(bkeys[k]) == canon(oc):
+                    continue
+                bad = sorted({n for x in oc.iter('object') for n in type_names(x) if self.unknown(n)}) if self.unknown else []
+                if bad:          # a source-game object on the source engine's types: the target game would not load it
+                    self.stats['quitados'] += 1
+                    self.notes.append('el destino no tiene %s y usa tipos que su motor no define (%s): se quita'
+                                      % (self._lab(path, k), ', '.join(bad)))
                     continue
                 self.notes.append('el destino no tiene %s (cambiado en el escenario): se conserva' % self._lab(path, k))
             else:
@@ -262,11 +281,11 @@ def _mkprop(name, v, tail):
     return p
 
 
-def merge_files(base_path, ours_path, theirs_path):
-    """(arbol fusionado, notas, estadisticas)."""
+def merge_files(base_path, ours_path, theirs_path, unknown=None):
+    """(arbol fusionado, notas, estadisticas). unknown: see Merger."""
     o, t = parse(ours_path), parse(theirs_path)
     b = parse(base_path).getroot() if base_path and os.path.exists(base_path) else None
-    m = Merger()
+    m = Merger(unknown)
     root = m.merge(b, o.getroot(), t.getroot())
     scale_added(m, b, o.getroot())
     return ET.ElementTree(root), m.notes, m.stats

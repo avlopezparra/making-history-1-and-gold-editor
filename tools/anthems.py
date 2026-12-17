@@ -7,12 +7,18 @@ They do not depend on the scenario: they apply to all (except a scenario with it
 
 Imported audio is kept in ROOT/himnos (staged); it is only written to the game with install().
 """
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import time
+import unicodedata
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape, unescape
+
+_ATTR = {'"': '&quot;'}
 
 import gamepaths
 
@@ -24,12 +30,53 @@ def ui_dir(key=None):
     return os.path.join(gamepaths.path(key), 'Modern Europe', 'system', 'UI')
 
 
-def track_name(country):
-    return 'Anthem' + re.sub(r'[^A-Za-z0-9]', '', country)
+def _suffix(country, force=False):
+    # non-ASCII names: ASCII fold + hash of the exact name, so 'España'/'Espaa' or two Cyrillic names never share files;
+    # ASCII names get it only when their plain names are taken by another country ('Congo'/'CONGO', 'New Zealand'/'NewZealand')
+    if country.isascii() and not force:
+        return ''
+    return '_' + hashlib.md5(country.encode('utf-8')).hexdigest()[:6]
 
 
-def wav_rel(country):
-    return 'sounds/anthem_%s.wav' % re.sub(r'[^a-z0-9 _-]', '', country.lower()).strip()
+def _fold(country):
+    return unicodedata.normalize('NFKD', country).encode('ascii', 'ignore').decode('ascii')
+
+
+def track_name(country, force=False):
+    return 'Anthem' + re.sub(r'[^A-Za-z0-9]', '', _fold(country)) + _suffix(country, force)
+
+
+def wav_rel(country, force=False):
+    return 'sounds/anthem_%s%s.wav' % (re.sub(r'[^a-z0-9 _-]', '', _fold(country).lower()).strip(), _suffix(country, force))
+
+
+def _names(txt, country):
+    """(track, wav) for country: the plain names unless another playlist already uses that track or (case-insensitively,
+    as Windows does) that WAV; then both get the name hash, so an existing non-colliding install keeps its names."""
+    tracks = dict(re.findall(r'<property name="strName" value="([^"]*)"/>\s*<property name="fileName" value="([^"]*)"/>', txt))
+    me = escape('PlayListAnthem' + country, _ATTR)
+    used = {t.strip() for pl, ts in re.findall(r'<property name="strName" value="([^"]*)"/>\s*<property name="strTrackNames" value="([^"]*)"/>', txt)
+            if pl != me for t in ts.split(',')}
+    wavs = {tracks[t].lower() for t in used if t in tracks}
+    tr, wav = track_name(country), wav_rel(country)
+    if tr in used or wav.lower() in wavs:
+        tr, wav = track_name(country, True), wav_rel(country, True)
+    return tr, wav
+
+
+def _read_soundpack(sp):
+    """(text, encoding): decoded with the encoding its XML prolog declares (UTF-8 by default)."""
+    b = open(sp, 'rb').read()
+    mo = re.match(rb'<\?xml[^>]*encoding=["\']([A-Za-z0-9._-]+)', b)
+    enc = mo.group(1).decode('ascii') if mo else 'utf-8'
+    try:
+        ''.encode(enc)
+    except LookupError:
+        enc = 'utf-8'
+    try:
+        return b.decode(enc), enc
+    except UnicodeDecodeError:
+        return b.decode('latin-1'), enc   # legacy: older versions wrote Latin-1 bytes into a UTF-8 file
 
 
 def _manifest():
@@ -47,14 +94,14 @@ def _save_manifest(m):
 def game_anthems(ui=None):
     """{country: wav file} from the PlayListAnthem<country> lists of the game's SoundPack.xml."""
     ui = ui or ui_dir()
-    txt = open(os.path.join(ui, 'SoundPack.xml'), encoding='latin-1').read()
+    txt = _read_soundpack(os.path.join(ui, 'SoundPack.xml'))[0]
     tracks = dict(re.findall(r'<object type="MusicTrackData"[^>]*>\s*<property name="strName" value="([^"]*)"/>\s*'
                              r'<property name="fileName" value="([^"]*)"/>', txt))
     out = {}
     for country, tr in re.findall(r'<property name="strName" value="PlayListAnthem([^"]*)"/>\s*'
                                   r'<property name="strTrackNames" value="([^"]*)"/>', txt):
         f = tracks.get(tr)
-        out[country] = {'file': f, 'exists': bool(f) and os.path.isfile(os.path.join(ui, f))}
+        out[unescape(country, {'&quot;': '"'})] = {'file': f, 'exists': bool(f) and os.path.isfile(os.path.join(ui, f))}
     return out
 
 
@@ -81,13 +128,14 @@ def import_audio(country, data, ext='mp3', max_sec=180):
     os.makedirs(STAGE, exist_ok=True)
     src = os.path.join(STAGE, '_entrada.' + re.sub(r'[^a-z0-9]', '', ext.lower())[:5])
     open(src, 'wb').write(data)
-    dst = os.path.join(STAGE, os.path.basename(wav_rel(country)))
+    m = _manifest()
+    taken = {e['file'].lower() for c, e in m.items() if c != country}      # 'Congo'/'CONGO': one folder, case-insensitive
+    dst = os.path.join(STAGE, os.path.basename(wav_rel(country, os.path.basename(wav_rel(country)).lower() in taken)))
     r = subprocess.run([ffmpeg(), '-y', '-v', 'error', '-i', src, '-t', str(max_sec), '-vn',
                         '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '2', dst], capture_output=True, text=True)
     os.remove(src)
     if r.returncode or not os.path.isfile(dst):
         raise ValueError('ffmpeg no pudo convertir el audio: ' + (r.stderr or '').strip()[-300:])
-    m = _manifest()
     m[country] = {'file': os.path.basename(dst), 'size': os.path.getsize(dst)}
     _save_manifest(m)
     return {'ok': True, 'country': country, 'size': m[country]['size'],
@@ -107,16 +155,17 @@ def remove_staged(country):
 
 
 def _add_entries(txt, country, nl):
-    tr, pl = track_name(country), 'PlayListAnthem' + country
+    """-> (txt, wav): txt with country's track and playlist, and the WAV path (relative to UI) that track uses."""
+    (tr, wav), pl = _names(txt, country), escape('PlayListAnthem' + country, _ATTR)
     track = ('\t\t<object type="MusicTrackData" name="objMusicTracks">%s\t\t\t<property name="strName" value="%s"/>%s'
              '\t\t\t<property name="fileName" value="%s"/>%s\t\t\t<property name="fVolume" value="1.0"/>%s\t\t</object>%s'
-             % (nl, tr, nl, wav_rel(country), nl, nl, nl))
+             % (nl, tr, nl, wav, nl, nl, nl))
     plist = ('\t\t<object type="MusicPlayListData" name="objPlayLists">%s\t\t\t<property name="strName" value="%s"/>%s'
              '\t\t\t<property name="strTrackNames" value="%s"/>%s\t\t</object>%s' % (nl, pl, nl, tr, nl, nl))
     # track: its file is replaced if it already exists; otherwise it goes before «<!-- Play Lists -->»
     pat = r'(<property name="strName" value="%s"/>\s*<property name="fileName" value=")[^"]*(")' % re.escape(tr)
     if re.search(pat, txt):
-        txt = re.sub(pat, lambda mo: mo.group(1) + wav_rel(country) + mo.group(2), txt)
+        txt = re.sub(pat, lambda mo: mo.group(1) + wav + mo.group(2), txt)
     else:
         i = txt.find('<!-- Play Lists -->')
         if i < 0:
@@ -130,7 +179,7 @@ def _add_entries(txt, country, nl):
         i = txt.rfind('</objectDef>')
         i = txt.rfind('\n', 0, i) + 1
         txt = txt[:i] + plist + txt[i:]
-    return txt
+    return txt, wav
 
 
 def install(ui=None, backup=None):
@@ -143,17 +192,28 @@ def install(ui=None, backup=None):
     os.makedirs(os.path.join(bdir, 'sounds'), exist_ok=True)
     sp = os.path.join(ui, 'SoundPack.xml')
     shutil.copy2(sp, os.path.join(bdir, 'SoundPack.xml'))
-    raw = open(sp, 'rb').read().decode('latin-1')
+    raw, enc = _read_soundpack(sp)
     nl = '\r\n' if '\r\n' in raw else '\n'
+    wavs = {}
+    for country in m:
+        raw, wavs[country] = _add_entries(raw, country, nl)
+    # validate before touching the game: the global SoundPack.xml must never be left empty or malformed
+    try:
+        data = raw.encode(enc)
+        ET.fromstring(data)
+    except (UnicodeError, ET.ParseError) as ex:
+        raise ValueError('SoundPack.xml no sería válido; no se ha cambiado nada: %s' % ex)
     written = []
     for country, e in m.items():
-        dst = os.path.join(ui, *wav_rel(country).split('/'))
+        dst = os.path.join(ui, *wavs[country].split('/'))
         if os.path.isfile(dst):
             shutil.copy2(dst, os.path.join(bdir, 'sounds', os.path.basename(dst)))
         shutil.copy2(os.path.join(STAGE, e['file']), dst)
-        raw = _add_entries(raw, country, nl)
         written.append(country)
-    open(sp, 'wb').write(raw.encode('latin-1'))
+    tmp = sp + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, sp)
     for country in written:      # already installed: no longer staged
         remove_staged(country)
     return {'ok': True, 'installed': written, 'backup': bdir}

@@ -10,7 +10,9 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -34,10 +36,11 @@ import progress  # noqa: E402
 import new_pack  # noqa: E402
 import anthems  # noqa: E402
 try:
-    import ai_chat  # noqa: E402   (AI chat: not published yet)
+    import ai_chat  # noqa: E402   (bundled in MHEditor.exe by build_exe.py; None only if ai_chat.py is missing)
 except ImportError:
     ai_chat = None
 import changelog_keys  # noqa: E402
+import xml.etree.ElementTree as ET  # noqa: E402
 import diag_log  # noqa: E402   (MHEditor.log)
 
 
@@ -107,6 +110,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _gone(self):
+        """The page dropped the request (dialog closed, fetch aborted, tab closed): its socket reads end-of-file."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
     def do_GET(self):
         if not self._local():
             return self.send(403, {'error': 'solo se aceptan peticiones del propio editor (localhost)'})
@@ -142,7 +152,10 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == '/api/pack/not_loadable':
                 return self.send(200, uninstalled_in_scenarios(q['pack'][0] if q.get('pack') else PROJECT.pack))
             if u.path == '/api/pack/info':
-                return self.send(200, {'pack': PROJECT.pack, 'decided': PROJECT.decided, 'packs': all_packs(),
+                packs = all_packs()
+                return self.send(200, {'pack': PROJECT.pack, 'decided': PROJECT.decided, 'packs': packs,
+                                       # project-only packs (not in the game yet): the new-scenario dialog warns the scenario won't load until «Instalar»
+                                       'sin_instalar': [p for p in packs if not os.path.isfile(os.path.join(editor_core.MAPS, p, 'xml', 'regions.bin'))],
                                        'nuevos': sorted(new_pack.pending_packs(project_dir('World'))), 'virtual': PROJECT.virtual,
                                        'users': editor_core.Project.pack_users(), 'from_world': pack_from_world()})
             if u.path == '/api/vanilla/regions':       # land regions of the vanilla game (World): for «Equivale a región del juego vanilla»
@@ -205,8 +218,6 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(info, dict) and 'error' not in info:
                     info['game'] = gamepaths.scenario_game(os.path.join(scenario_core.SCEN_ROOT, name))
                 return self.send(200, info)
-            if u.path == '/api/log':
-                return self.send(200, LOG[-50:])
             if u.path == '/api/game':
                 return self.send(200, gamepaths.info())
             if u.path == '/api/game/license':   # «Invalid License Key»: old license in VirtualStore that hides the HKLM one
@@ -214,8 +225,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {'issues': licencia_juego.check(), 'permanent': licencia_juego.writable()})
             if u.path == '/api/xconvert/check':
                 return self.send(200, xconvert_check(q.get('scen', [''])[0], q.get('pack', [''])[0]))
-            if u.path in ('/icon_mh1.png', '/icon_gold.png'):   # iconos de GameBanana de MH1 y Gold
-                return self.send(200, open(os.path.join(HERE, 'editor', u.path[1:]), 'rb').read(), 'image/png', cache=True)
+            if u.path in ('/icon_mh1.png', '/icon_gold.png', '/favicon.ico'):   # iconos de GameBanana de MH1 y Gold (favicon: el del juego actual)
+                fn = 'icon_%s.png' % gamepaths.CURRENT[0] if u.path == '/favicon.ico' else u.path[1:]
+                return self.send(200, open(os.path.join(HERE, 'editor', fn), 'rb').read(), 'image/png', cache=True)
             if u.path in ('/scenario', '/scenario.html', '/escenario', '/escenario.html'):   # /escenario: old links
                 return self.send(200, open(os.path.join(HERE, 'editor', 'escenario.html'), 'rb').read(), 'text/html; charset=utf-8')
             if u.path == '/api/regions/export_json':
@@ -242,24 +254,32 @@ class Handler(BaseHTTPRequestHandler):
                                                  [x for x in q['regions'][0].split('|') if x] if q.get('regions') else None)
                 return self.send(200, data, 'application/zip')
             if u.path.startswith('/api/scen/') or u.path.startswith('/api/files/'):
-                return self.send(200, scen_get(u.path, {k: v[0] for k, v in q.items()}))
+                try:
+                    # blank values kept: «?id=» gives «falta el id del objeto», not KeyError('id'); scen_get only reads .get() falsily
+                    return self.send(200, scen_get(u.path, {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}))
+                except (ValueError, KeyError) as e:      # validation errors as {error}, like the POSTs; unknown route stays 404
+                    if isinstance(e, KeyError) and e.args == (u.path,):
+                        return self.send(404, {'error': 'no encontrado'})
+                    if isinstance(e, KeyError) and e.args == ('id',):      # «/api/scen/obj» with no ?id at all
+                        e = ValueError('falta el id del objeto')
+                    return self.send(200, {'error': scenario_i18n.L_msg(str(e))})
             if u.path in ('/i18n_en.json', '/i18n_ru.json'):
                 return self.send(200, open(os.path.join(HERE, 'editor', u.path[1:]), 'rb').read(), 'application/json; charset=utf-8')
             if u.path == '/api/progress':
                 return self.send(200, progress.get())
             if u.path == '/ai_chat.js':
-                if ai_chat is None:       # without ai_chat.py (MHEditor.exe excludes it): no chat button (it used to give 500 errors)
+                if ai_chat is None:       # without ai_chat.py (e.g. a stripped copy): no chat button (it used to give 500 errors)
                     return self.send(200, '// chat de IA no incluido en esta versión', 'text/javascript; charset=utf-8')
                 return self.send(200, open(os.path.join(HERE, 'editor', 'ai_chat.js'), 'rb').read(), 'text/javascript; charset=utf-8')
             if u.path.startswith('/api/ai/') and ai_chat is None:
                 return self.send(200, {'error': 'el chat de IA no está incluido en esta versión'})
-            if u.path == '/api/ai/config':     # AI chat: providers (without keys); without ai_chat.py (release) there is no chat
+            if u.path == '/api/ai/config':     # AI chat: providers (without keys); without ai_chat.py there is no chat
                 return self.send(200, ai_chat.public() if ai_chat else {'error': 'sin chat de IA'})
             if u.path == '/api/ai/routes':
                 return self.send(200, {'routes': ai_chat.routes(q.get('filter', [''])[0])})
             if u.path == '/api/ai/route_src':
                 return self.send(200, {'source': ai_chat.route_source(q['path'][0], q.get('method', [''])[0])})
-            if u.path in ('/i18n.js', '/busy.js', '/escenario_extra.js'):
+            if u.path in ('/i18n.js', '/busy.js', '/escenario_extra.js', '/escenario_tools.js'):
                 return self.send(200, open(os.path.join(HERE, 'editor', u.path[1:]), 'rb').read(), 'text/javascript; charset=utf-8')
             if u.path == '/escenario_wikidata.js':
                 return self.send(200, open(os.path.join(HERE, 'editor', 'escenario_wikidata.js'), 'rb').read(), 'text/javascript; charset=utf-8')
@@ -366,7 +386,12 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self):
         u = urlparse(self.path)
         n = int(self.headers.get('Content-Length') or 0)
-        payload = json.loads(self.rfile.read(n) or b'{}')
+        try:
+            payload = json.loads(self.rfile.read(n) or b'{}')
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            return self.send(400, {'error': 'JSON inválido', 'errors': ['JSON inválido'], 'warnings': [], 'transfers': []})
         self._payload = payload if not u.path.startswith('/api/ai/') else {'ai': u.path}    # nothing from the AI settings / keys
         try:
             if u.path == '/api/log':            # errors and steps sent by the page (MHEditor.log)
@@ -441,6 +466,9 @@ class Handler(BaseHTTPRequestHandler):
                         try:
                             rep['new_scenario'] = scenario_new.create_scenario(ns['name'], project.pack, ns.get('template') or None,
                                                                                ns.get('display') or None, ns.get('description') or None)
+                            w = pack_not_installed(project.pack)
+                            if w:
+                                rep.setdefault('warnings', []).append(w)
                         except (ValueError, OSError) as e:
                             rep.setdefault('warnings', []).append('escenario nuevo «%s» no creado: %s' % (ns.get('name'), e))
                     rep['conflicts'] = []
@@ -451,12 +479,10 @@ class Handler(BaseHTTPRequestHandler):
                     if op and op not in rep['scenarios'] and op in scenario_core.scenarios():
                         rep['open_other_pack'] = {'name': op, 'pack': scenario_core.pack_of(scenario(op))}
                 if rep.get('deleted') and not rep.get('errors') and payload.get('register', True):
-                    pops = {}
-                    dele = delete_from_scenarios(rep['deleted'], scenario_core.scenarios_using(project.pack), pf=progress.part(75, 99), pops=pops, project=project)
-                    project.note_deleted_population(pops)
-                    rep.setdefault('scenarios', {})
-                    for k, v in dele.items():
-                        rep['scenarios'].setdefault(k, []).extend(v)
+                    remove_deleted(rep, project)
+                if rep.get('transfers') and not rep.get('errors') and payload.get('register', True):
+                    # area moved between existing regions: the cities and resources it holds move with it
+                    rehome_in_scenarios(rep, project)
                 if rep.get('scenarios') and not rep.get('errors'):
                     keep_game_loadable(rep, project)       # game map up to date with what was registered (otherwise the page offers «Instalar»)
                 return self.send(200, rep)
@@ -472,24 +498,31 @@ class Handler(BaseHTTPRequestHandler):
                         g_n, g_m = PROJECT.region_geom(x['nombre']), PROJECT.region_geom(x['madre']) if x.get('madre') else None
                         fr = g_n.area / (g_n.area + g_m.area) if g_n is not None and g_m is not None else 0
                         news.append({'nombre': x['nombre'], 'madre': x.get('madre'), 'mar': x.get('mar'), 'fraccion': fr,
-                                     'pob_por_escenario': x.get('poblacion_por_escenario')})
+                                     'pob_por_escenario': x.get('poblacion_por_escenario'), 'sid_por_escenario': x.get('texto_por_escenario'),
+                                     'atr_por_escenario': x.get('atributos_por_escenario')})
                     rep.setdefault('scenarios', {}).update(register_regions(news, scenario_core.scenarios_using(PROJECT.pack)))
+                if rep.get('rehomed'):        # area that goes back: the cities that moved with it, exactly those
+                    rehome_in_scenarios(rep, PROJECT, replay=rep.pop('rehomed'), back=True)
                 if rep.get('scenarios'):
                     keep_game_loadable(rep)
                 return self.send(200, rep)
             if u.path == '/api/register_region':
-                # region that exists in the map but not in the open scenario (e.g. if its registration failed)
-                x = {'nombre': payload['name'], 'madre': payload.get('mother'), 'pais': payload.get('owner'),
-                     'controlador': payload.get('controller'), 'terreno': payload.get('terrain'),
-                     'poblacion_manual': payload.get('population'), 'texto': payload.get('text'), 'historicos': payload.get('historic'),
-                     'poblacion': {payload['mother']: float(payload.get('pop_pct') or 0) / 100} if payload.get('mother') else None}
-                # inhabitants set by hand (the dialog proposes the changelog ones): taken from the mother instead of using the %
-                if x['poblacion_manual'] is not None:
-                    x['poblacion'] = None
-                    if x.get('madre'):
-                        x['madres'] = {x['madre']: 1.0}
+                # region that exists in the map but not in the open scenario (e.g. if its registration failed);
+                # 'regions': [{name, owner, ...}] registers many in one go (one save, one map check instead of one per region)
+                xs = []
+                for it in payload['regions'] if isinstance(payload.get('regions'), list) else [payload]:
+                    x = {'nombre': it['name'], 'madre': it.get('mother'), 'pais': it.get('owner'),
+                         'controlador': it.get('controller'), 'terreno': it.get('terrain'),
+                         'poblacion_manual': it.get('population'), 'texto': it.get('text'), 'historicos': it.get('historic'),
+                         'poblacion': {it['mother']: float(it.get('pop_pct') or 0) / 100} if it.get('mother') else None}
+                    # inhabitants set by hand (the dialog proposes the changelog ones): taken from the mother instead of using the %
+                    if x['poblacion_manual'] is not None:
+                        x['poblacion'] = None
+                        if x.get('madre'):
+                            x['madres'] = {x['madre']: 1.0}
+                    xs.append(x)
                 conflicts = []
-                out = register_regions([x], [payload['scenario']], force=set(payload.get('force_scenarios') or []), conflicts=conflicts)
+                out = register_regions(xs, [payload['scenario']], force=set(payload.get('force_scenarios') or []), conflicts=conflicts)
                 rep = {'scenarios': out, 'conflicts': conflicts}
                 keep_game_loadable(rep)
                 return self.send(200, rep)
@@ -631,6 +664,11 @@ class Handler(BaseHTTPRequestHandler):
                 PROJECT_VERSION[0] += 1
                 if rep.get('added_regions'):
                     rep['scenarios'] = register_regions(rep['added_regions'], scenario_core.scenarios_using(PROJECT.pack))
+                if rep.get('deleted'):      # the redone save deleted regions: they leave the scenarios again, as on the first save
+                    remove_deleted(rep, PROJECT)
+                if rep.get('rehomed'):
+                    rehome_in_scenarios(rep, PROJECT, replay=rep.pop('rehomed'))
+                if rep.get('scenarios'):
                     keep_game_loadable(rep)
                 return self.send(200, rep)
             if u.path == '/api/changelog/apply':
@@ -788,13 +826,16 @@ class Handler(BaseHTTPRequestHandler):
                                     out[name] = ['no se ha tocado: tiene cambios sin guardar en el editor de escenarios']
                                     continue
                                 reg = next((r for r in sc_.regions() if scenario_core.prop(r, 'strName') == old), None)
-                                sid = scenario_core.prop(reg, 'sidName') if reg is not None else None
+                                # no sidName: the game's default one (as apply_texts / scenario_layers.rename_region)
+                                sid = (scenario_core.prop(reg, 'sidName') or scenario_core.default_region_sid(old)) if reg is not None else None
                                 if reg is not None and payload.get('change_sid'):
                                     # also the text code (sidName): SID.Game.Region.Name.<text without spaces or accents>
                                     nsid = scenario_core.region_sid(text)
                                     if nsid != sid:
                                         st.set_prop(reg, 'sidName', nsid)
                                         sid = nsid
+                                if reg is not None and not scenario_core.prop(reg, 'sidName'):
+                                    st.set_prop(reg, 'sidName', sid)      # pin the default ID, as apply_texts does
                                 notes = scenario_core.set_region_string(sc_, sid, text) if sid else ['%s: no está en este escenario' % old]
                                 res = st.save([x for x in sc_.paths if x in st.dirty])
                                 if res['written']:
@@ -876,14 +917,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, gamepaths.set_path(payload['game'], payload['path']))
                 except ValueError as e:
                     return self.send(200, {'error': str(e)})
-            if u.path == '/api/xconvert':
+            if u.path in ('/api/xconvert', '/api/scen/convert'):
                 try:
-                    return self.send(200, xconvert_api(payload))
-                except (ValueError, KeyError, OSError) as e:
-                    return self.send(200, {'error': str(e)})
-            if u.path == '/api/scen/convert':
-                try:
-                    return self.send(200, convert_scenario_api(payload))
+                    if u.path == '/api/xconvert':
+                        return self.send(200, xconvert_api(payload, gone=self._gone))
+                    out = payload.get('out') or ''
+                    # a name, not a path: «a/b» made a nested folder the game never sees, «a. » silently became «a»
+                    if out and (re.search(r'[\\/:*?"<>|]', out) or out.strip('. ') != out):
+                        raise ValueError('nombre no válido: %s' % out)
+                    return self.send(200, convert_scenario_api(payload, gone=self._gone))
+                except Cancelled:
+                    log('conversión cancelada (se cerró el diálogo o la página): se borró lo que llevaba hecho')
+                    return       # nobody is listening any more
                 except (ValueError, KeyError, OSError) as e:
                     return self.send(200, {'error': str(e)})
             if u.path == '/api/geojson/analyze':
@@ -1046,7 +1091,22 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     return self.send(200, scen_post(u.path, payload))
                 except (ValueError, KeyError) as e:
+                    if isinstance(e, KeyError) and e.args and isinstance(e.args[0], int):     # Store.get of a stale id (reverted, or moved to a «Guardar como» copy)
+                        e = ValueError('ese objeto ya no existe')
+                    elif isinstance(e, KeyError) and e.args == ('id',):
+                        e = ValueError('falta el id del objeto')
                     return self.send(200, {'error': scenario_i18n.L_msg(str(e))})
+                except (TypeError, AttributeError) as e:     # malformed payload or a code bug: {error} (traceback in the log), not a 500 that reloads the project
+                    traceback.print_exc()
+                    return self.send(200, {'error': scenario_i18n.L_msg('error interno: %s' % e)})
+                except OSError as e:      # locked or read-only file: the operations roll back, so a plain {error}, not a 500
+                    traceback.print_exc()
+                    # copytree gathers its failures in shutil.Error([(src, dst, why), ...]): name the first file
+                    fn = e.filename or (e.args[0][0][0] if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list) and e.args[0] else None)
+                    return self.send(200, {'error': scenario_i18n.L_msg(
+                        'no se pudo leer o escribir %s: ciérralo en otros programas o revisa sus permisos y vuelve a intentarlo'
+                        % os.path.basename(str(fn)) if fn else
+                        'no se pudo leer o escribir un archivo: ciérralo en otros programas o revisa sus permisos y vuelve a intentarlo')})
             return self.send(404, {'error': 'no encontrado'})
         except Exception as e:
             traceback.print_exc()
@@ -1089,6 +1149,12 @@ import file_identify  # noqa: E402
 SCEN = {}
 SCEN_LOCK = threading.RLock()
 DOCVIEW = None
+
+
+def pack_not_installed(pack):
+    """Warning for a scenario created on a regionpack that exists only as a project: the game loads it after «Instalar»."""
+    if not os.path.isfile(os.path.join(editor_core.MAPS, pack, 'xml', 'regions.bin')):
+        return 'el regionpack %s todavía no está instalado en el juego: el escenario no cargará hasta que pulses «Instalar» en el editor de regiones' % pack
 
 
 def scenario_layers_vanilla_types():
@@ -1204,6 +1270,8 @@ def wikidata_api(path, p):
 def scenario(name):
     with SCEN_LOCK:
         if name not in SCEN:
+            if not name or not os.path.isdir(os.path.join(scenario_core.SCEN_ROOT, name)):
+                raise ValueError('no existe el escenario %s' % name)
             SCEN[name] = scenario_core.Scenario(name)
             scenario_layers.attach_external(SCEN[name])   # datos compartidos de ScenarioDefaults
         return SCEN[name]
@@ -1258,8 +1326,9 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
             try:
                 s = scenario(name)
                 st = scenario_core.STORE
-                forced = name in force
-                if any(x in st.dirty for x in s.paths) and not forced:
+                was_dirty = any(x in st.dirty for x in s.paths)
+                forced = was_dirty and name in force      # a clean scenario is saved normally even if it was listed
+                if was_dirty and not forced:
                     out[name] = ['no se ha tocado: el escenario tiene cambios sin guardar en el editor de escenarios '
                                  '(guárdalos o reviértelos y usa «Aplicar changelog»)']
                     continue
@@ -1270,6 +1339,7 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                 K = len(news) * 6 + 1     # steps per scenario, for the progress bar (each action with its text)
                 sp = lambda k, label: (pf or progress.part(5, 99))(i + k / float(K), len(names), '%s · %s' % (name, label))
                 have_regions = {scenario_core.prop(r, 'strName') for r in s.regions()}
+                ref_pop = None
                 for j, x in enumerate(news):
                     x = scenario_layers.for_scenario(x, name)     # this scenario's own owner, if the changelog has it
                     nm, mother = x['nombre'], x.get('madre')
@@ -1279,10 +1349,17 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                         notes.append('%s: ya existía en el escenario; no se toca' % nm)
                         continue
                     sp(j * 6, '%s: creando la región' % nm)
+                    kept = (x.get('sid_por_escenario') or {}).get(name)     # undo of a deletion: [sidName, text] it had here
+                    if kept and kept[1]:
+                        x = dict(x, texto=kept[1])
+                    # undo of a deletion: owner, controller, terrain and culture it had here (before, it came back with those
+                    # of the region that had absorbed it, or was not registered at all if it had been deleted into a gap)
+                    kept_at = (x.get('atr_por_escenario') or {}).get(name) or {}
+                    kept_vals = {k: v for k, v in kept_at.items() if k.startswith('str') and v}
                     if x.get('nacion'):         # new nation (with its capital) receiving this region
                         notes += scenario_new.prepare_region(s, x)
                     g_new = project.region_geom(nm)
-                    terrain = x.get('terreno') or (new_region.TERRAIN_OF_TYPE.get(x.get('tipo')) if not mother else None)
+                    terrain = x.get('terreno') or kept_vals.get('strTerrain') or (new_region.TERRAIN_OF_TYPE.get(x.get('tipo')) if not mother else None)
                     try:
                         if x.get('mar'):
                             # new sea region: waterWorld.xml and the fleets left inside
@@ -1316,7 +1393,7 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                                     manual, ms, mother, have_regions, project.renames.get(only, only) if only and only not in have_regions else only))
                             # owner / controller chosen on creation (otherwise inherits the mother's)
                             sp(j * 6 + 3, '%s: asignando propietario y controlador' % nm)
-                            vals = {k: v for k, v in (('strOwner', x.get('pais')), ('strController', x.get('controlador') or x.get('pais'))) if v}
+                            vals = dict(kept_vals, **{k: v for k, v in (('strOwner', x.get('pais')), ('strController', x.get('controlador') or x.get('pais'))) if v})
                             reg = next((r for r in s.regions(sea=False) if scenario_core.prop(r, 'strName') == nm), None)
                             if reg is not None and vals and any(scenario_core.prop(reg, k) != v for k, v in vals.items()):
                                 if vals.get('strOwner') and vals['strOwner'] not in s.countries():
@@ -1325,7 +1402,7 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                                     notes += ['%s: %s' % (nm, n) for n in s.update(st.eid(reg), vals)]
                                     notes.append('%s: propietario %s, controlador %s' % (nm, vals.get('strOwner', '-'), vals.get('strController', '-')))
                         else:
-                            owner = x.get('pais')
+                            owner = x.get('pais') or kept_vals.get('strOwner')
                             if not owner:
                                 notes.append('%s: sin país asignado, no se registra' % nm)
                                 continue
@@ -1335,10 +1412,41 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
                             pop = sum(int(P(r, 'nPopulation') or 0) for r in regs if (P(r, 'nPopulation') or '').isdigit())
                             area = sum(ub.get(P(r, 'strName'), 0) for r in regs)
                             population = int(round(pop / area * ub.get(nm, 0))) if area else 0
-                            if x.get('poblacion_manual') is not None:      # habitantes puestos a mano al crearla
+                            exact = (x.get('pob_por_escenario') or {}).get(name)     # undo of a deletion into a gap
+                            if exact is not None:
+                                population = int(exact)
+                            elif x.get('poblacion_manual') is not None:      # habitantes puestos a mano al crearla
                                 population = int(x['poblacion_manual'])
+                            elif not population:
+                                # owner without inhabitants yet (new nation of an empty scenario): before every region got 0 and
+                                # every nation failed «población total (0)»; regionpack reference or a minimum the game counts as populated
+                                if ref_pop is None:
+                                    ref_pop = scenario_layers.pack_pop_table(pk)
+                                population = int((ref_pop.get(nm) or {}).get('pop') or 0)
+                                notes.append('%s: %d hab. de la población de referencia del regionpack (el país no tenía habitantes)' % (nm, population)
+                                             if population else '%s: 1000 hab. por defecto (el país no tenía habitantes): ajústalos en el editor de escenarios' % nm)
+                                population = population or 1000
                             notes += scenario_core.add_new_region(s, nm, owner=owner, terrain=terrain, population=population,
                                                                   text=x.get('texto'))
+                            if kept_at:
+                                reg = next((r for r in s.regions(sea=False) if P(r, 'strName') == nm), None)
+                                rest = {k: v for k, v in kept_vals.items() if k in ('strController', 'strCulture') and P(reg, k) != v}
+                                if reg is not None and rest and rest.get('strController', owner) in s.countries():
+                                    notes += ['%s: %s' % (nm, n_) for n_ in s.update(st.eid(reg), rest)]
+                                # its cities and producers, lost when it was deleted into a gap, come back
+                                have_objs = {(c.get('type'), P(c, 'strName')) for t_ in ('City', 'Producer') for c in s.all(t_)}
+                                for xml in kept_at.get('objetos') or []:
+                                    el = scenario_core.ET.fromstring(xml)
+                                    if reg is not None and (el.get('type'), P(el, 'strName')) not in have_objs:
+                                        st.attach(el, reg)
+                                        notes.append('%s %s vuelve a %s' % ('ciudad' if el.get('type') == 'City' else 'productor', P(el, 'strName'), nm))
+                        if kept and kept[0]:
+                            # before: it came back with a new SID (SID.Game.Region.Name.<name>) and the renamed text was lost
+                            reg = next((r for r in s.regions(sea=False) if scenario_core.prop(r, 'strName') == nm), None)
+                            if reg is not None:
+                                st.set_prop(reg, 'sidName', kept[0])
+                                if kept[1] and s.strings.get(kept[0]) != kept[1]:
+                                    notes += scenario_core.set_region_string(s, kept[0], kept[1])
                         notes += scenario_layers._city_and_liberate(s, nm, x, g_new)    # requested city + surrendered country -> liberated
                         notes += scenario_new.finish_region(s, x, nm)                   # capital and historic country of the new nation
                         # historic countries chosen on creation (if none were chosen, the mother's)
@@ -1376,13 +1484,63 @@ def register_regions(news, names, check_pack=False, pf=None, force=(), conflicts
     return out
 
 
-def delete_from_scenarios(deleted, names, pf=None, pops=None, project=None):
+def remove_deleted(rep, project):
+    """Regions deleted from the map (save or redo) leave the scenarios; what they had is recorded for «Volver». Notes go to rep['scenarios']."""
+    pops, texts, attrs = {}, {}, {}
+    dele = delete_from_scenarios(rep['deleted'], scenario_core.scenarios_using(project.pack), pf=progress.part(75, 99), pops=pops,
+                                 project=project, texts=texts, attrs=attrs)
+    project.note_deleted_population(pops, texts, attrs)
+    rep.setdefault('scenarios', {})
+    for k, v in dele.items():
+        rep['scenarios'].setdefault(k, []).extend(v)
+
+
+def rehome_in_scenarios(rep, project, replay=None, back=False):
+    """Area moved between existing regions by the save just made: cities and resources whose position lies inside the
+    moved area (project.last_transfer_areas) go with it, and the moves are recorded in the changelog. Undo/redo
+    (replay = {scenario: moves} from the changelog) put back (back=True) or redo exactly those moves, nothing else.
+    Notes go to rep['scenarios']."""
+    areas = None if replay is not None else getattr(project, 'last_transfer_areas', None)
+    if not areas and not replay:
+        return
+    record = {}
+    with SCEN_LOCK:
+        for name in scenario_core.scenarios_using(project.pack):
+            if replay is not None and not replay.get(name):
+                continue
+            try:
+                s = scenario(name)
+                st = scenario_core.STORE
+                if any(x in st.dirty for x in s.paths):
+                    continue        # the user's unsaved edits are not saved behind their back («Adecuar» does it later)
+                if replay is not None:
+                    notes = scenario_layers.replay_rehomed(s, replay[name], back)
+                else:
+                    moved = []
+                    notes = scenario_layers.rehome_transferred(s, None, areas=areas, moved=moved)
+                    if moved:
+                        record[name] = moved
+                if notes:
+                    res = st.save([p for p in s.paths if p in st.dirty])
+                    if res['written']:
+                        notes.append('guardado: %s' % ', '.join(os.path.basename(w) for w in res['written']))
+                    rep.setdefault('scenarios', {}).setdefault(name, []).extend(notes)
+            except Exception as e:
+                traceback.print_exc()
+                rep.setdefault('scenarios', {}).setdefault(name, []).append('ERROR: %s' % e)
+    if record:
+        project.note_rehomed(record)
+
+
+def delete_from_scenarios(deleted, names, pf=None, pops=None, project=None, texts=None, attrs=None):
     """Removes regions deleted from the map from the scenarios. If their area went to a land region, their cities,
     resources, population and units go to it; otherwise units go to the nearest region of their country."""
     project = project or PROJECT
     P = scenario_core.prop
     out = {}
     pops = pops if pops is not None else {}       # {region: {scenario: inhabitants}} that are lost (for «Volver»)
+    texts = texts if texts is not None else {}    # {region: {scenario: [sidName, text]}}: its visible name, for «Volver»
+    attrs = attrs if attrs is not None else {}    # {region: {scenario: {owner, controller, terrain, culture, objetos}}}, for «Volver»
     with SCEN_LOCK:
         for k, name in enumerate(names):
             (pf or progress.part(5, 99))(k, len(names), 'Quitando las regiones borradas de «%s»' % name)
@@ -1423,6 +1581,11 @@ def delete_from_scenarios(deleted, names, pf=None, pops=None, project=None):
                     pop_ = P(land[nm], 'nPopulation')
                     if pop_ and pop_.isdigit():
                         pops.setdefault(nm, {})[name] = int(pop_)
+                    sid = P(land[nm], 'sidName') or scenario_core.default_region_sid(nm)
+                    texts.setdefault(nm, {})[name] = [sid, (getattr(s, 'strings', None) or {}).get(sid)]
+                    at = attrs.setdefault(nm, {})[name] = {k: P(land[nm], k) for k in ('strOwner', 'strController', 'strTerrain', 'strCulture')}
+                    if into not in land:     # deleted into a gap: its cities and producers are lost, so a copy is kept
+                        at['objetos'] = [scenario_core.ET.tostring(c, encoding='unicode') for c in scenario_core.objs(land[nm]) if c.get('type') in ('City', 'Producer')]
                     if into in land:
                         notes += scenario_core.remove_new_region(s, nm, into)
                         notes.append('%s se incorpora a %s (ciudades, recursos, población y unidades)' % (nm, into))
@@ -1474,20 +1637,25 @@ def adapt_scenarios(names, pack, pop_mode='area', include_dirty=False):
 
 def uninstalled_in_scenarios(pack):
     """{scenario: [regions]} of the scenarios that use 'pack' and have regions the INSTALLED map lacks (e.g. new regions
-    registered on save but without «Instalar»): the game does not load them. Checks what is on disk, which is what the game reads."""
+    registered on save but without «Instalar»), or lack regions the installed map still has but the project deleted or merged:
+    the game does not load them. Checks what is on disk, which is what the game reads."""
     try:
         inst = set(scenario_layers.PackMap(pack).sea)
     except ValueError:
         return {}              # uninstalled regionpack: already warned separately
+    skip = {'BasicRegionLists', 'Historic'}
+    # «Map contains region named X that isn't part of the scenario»: only those «Instalar» fixes (gone from the project map)
+    stale = inst - {PROJECT.rname(g.index) for g in PROJECT.m['regions']} - skip if PROJECT is not None and PROJECT.pack == pack else set()
     rx = re.compile(r'<object type="(?:Sea)?Region"[^>]*>\s*<property name="strName" value="([^"]*)"')
     out = {}
     for name in scenario_core.scenarios_using(pack):
         d = os.path.join(scenario_core.SCEN_ROOT, name)
-        bad = set()
+        have = set()
         for f in os.listdir(d):
             if f.endswith('.xml'):
-                bad |= {n for n in rx.findall(open(os.path.join(d, f), encoding='utf-8', errors='replace').read()) if n not in inst}
-        bad -= {'BasicRegionLists', 'Historic'}
+                have |= set(rx.findall(open(os.path.join(d, f), encoding='utf-8', errors='replace').read()))
+        bad = {n for n in have if n not in inst} | (stale - have)
+        bad -= skip
         if bad:
             out[name] = sorted(bad)
     return out
@@ -1514,15 +1682,20 @@ def keep_game_loadable(rep, project=None):
         rep.setdefault('warnings', []).append('no se pudo instalar el mapa: %s; esos escenarios no cargarán hasta «Instalar»' % r.get('msg'))
         return
     inc = pack_incompatibles(project.pack)
-    fix = [n for n, v in inc.items() if v.get('faltan') or v.get('sobran')]
+    fix = [n for n, v in inc.items() if v.get('faltan') or v.get('sobran') or v.get('renombradas')]
     rep['auto_install'] = {'regionpack': project.pack, 'scenarios': sorted(bad), 'adapted': adapt_scenarios(fix, project.pack) if fix else {}}
     left = uninstalled_in_scenarios(project.pack)
     if left:
         rep['not_loadable'] = left
 
 
+def renamed_of(plan):
+    """pack_sync_plan's 'rename' as texts for the pages: «X → Y (renombrada)»."""
+    return ['%s → %s (renombrada)' % (x['from'], x['to']) for x in plan.get('rename', [])]
+
+
 def pack_incompatibles(pack):
-    """{scenario: {'faltan': [...], 'sobran': [...]}} of the scenarios that use 'pack' and do not match their map."""
+    """{scenario: {'faltan': [...], 'sobran': [...], 'renombradas': [...]}} of the scenarios that use 'pack' and do not match their map."""
     out = {}
     with SCEN_LOCK:
         for name in scenario_core.scenarios_using(pack):
@@ -1531,8 +1704,9 @@ def pack_incompatibles(pack):
             except Exception as e:
                 out[name] = {'error': str(e)}
                 continue
-            if plan['add'] or plan['remove']:
-                out[name] = {'faltan': [x['name'] for x in plan['add']], 'sobran': [x['name'] for x in plan['remove']]}
+            if plan['add'] or plan['remove'] or plan['rename']:
+                out[name] = {'faltan': [x['name'] for x in plan['add']], 'sobran': [x['name'] for x in plan['remove']],
+                             'renombradas': renamed_of(plan)}
     return out
 
 
@@ -1598,6 +1772,19 @@ def map_info():
     return names, adj
 
 
+def scen_map_info(s):
+    """map_info of the scenario's own regionpack (before, «Validar» used the region editor's one: ~1300 false errors on another pack);
+    (None, None) if that regionpack is not installed."""
+    pk = scenario_core.pack_of(s) or 'World'
+    if PROJECT is not None and PROJECT.pack == pk:
+        return map_info()
+    try:
+        pm = scenario_layers.PackMap(pk)
+    except ValueError:
+        return None, None
+    return dict(pm.sea), {k: set(v) for k, v in pm.nb.items()}
+
+
 def scenario_issues(sc_, names=None, adj=None, id=None):
     """Everything «Validar» checks; names/adj: regions of the map ({name: is_sea}, {name: neighbours}); id: only that object's subtree.
     Shared by the scenario editor and the MCP server (mh_mcp.py)."""
@@ -1613,6 +1800,33 @@ def scenario_issues(sc_, names=None, adj=None, id=None):
         ids = {sc_.s.eid(el) for el in root.iter('object')}
         issues = [issue for issue in issues if issue.get('id') in ids]
     return issues
+
+
+def _ai_own(s, el):
+    """An AI write must stay inside the scenario folder: refuses an element of a shared file (ScenarioDefaults…)."""
+    import scenario_tools
+    path = scenario_core.STORE.doc_of.get(el) if el is not None else None
+    if path and not scenario_tools._is_own(s, path):
+        raise ValueError('«%s» es del juego (ScenarioDefaults, compartido con otros escenarios): no se puede cambiar desde aquí' % os.path.basename(path))
+
+
+def _part_ids(el, d):
+    """describe() plus the element ids of its conditions (c['id']) and effect actions (x['ids'], parallel to x['actions']),
+    in describe's own order, for the card's ✕ buttons (/api/scen/part_remove)."""
+    st, objs = scenario_core.STORE, scenario_core.objs
+    te = next((t for t in objs(el) if t.get('name') in ('objTriggerEval', 'objEvalRule')), None)
+    holders = [el] if te is None else [el, te] if el.get('type') in ('PlayerDecisionDef', 'DecisionPointDef') else [te]
+    for c, rs in zip(d['conditions'], [rs for h in holders for rs in objs(h) if rs.get('type') == 'AccessorRuleSet']):
+        c['id'] = st.eid(rs)
+
+    def acts(holder, effs, name):
+        blocks = [ce for ce in objs(holder) if ce.get('name') == name and ce.get('type') == 'CustomEffectDefActions']
+        for x, ce in zip(effs, blocks):
+            x['ids'] = [st.eid(a) for a in objs(ce) if (a.get('type') or '').startswith('Act')]
+    acts(el, d['effects'], 'objEffects')
+    for ch in d.get('choices') or []:
+        acts(st.get(ch['id']), ch['effects'], 'objChoiceEffects')
+    return d
 
 
 def scen_get(path, q):
@@ -1657,7 +1871,7 @@ def scen_get(path, q):
             info['tilt'] = scenario_layers.tilt_state(s)
             info['external'] = [os.path.basename(x) for x in getattr(s, 'external', [])]
             return {'tabs': [{'key': k, 'label': l} for k, l, _, _ in s.tabs()], 'info': info,
-                    'dirty': sorted(os.path.basename(p) for p in scenario_core.STORE.dirty)}
+                    'dirty': _dirty_of(s)}     # this scenario's only (another scenario's unsaved files kept «Guardar» lit)
         if path == '/api/scen/tab':
             r = scenario(q['name']).tab_rows(q['tab'])
             return scenario_i18n.L(r) if q['tab'] == 'events' else r      # «Clase», «Tipo», «Qué hace» columns in the editor language
@@ -1668,6 +1882,7 @@ def scen_get(path, q):
         if path == '/api/scen/pack_sync':
             r = scenario_layers.pack_sync_plan(scenario(q['name']), q['pack'])
             r['poblacion_ref'] = bool(scenario_layers.pack_pop_table(q['pack']))
+            r['renamed'] = renamed_of(r)
             return r
         if path == '/api/scen/historic_of':
             # for the new region dialog: possible historic countries and those the source regions already include
@@ -1739,7 +1954,8 @@ def scen_get(path, q):
                                     'dir': P(e, 'nDirection'), 'placed': bool(xy)})
             return {'points': pts}
         if path == '/api/scen/event_info':
-            return scenario_i18n.L(scenario_events.describe(view_for(q['id']), scenario_core.STORE.get(q['id'])))
+            el = scenario_core.STORE.get(q['id'])
+            return scenario_i18n.L(_part_ids(el, scenario_events.describe(view_for(q['id']), el)))
         if path == '/api/scen/ai_rules':
             return scenario_i18n.L(scenario_events.ai_rules(scenario(q['name']), q['country']))
         if path == '/api/scen/triggers':          # «Reacciones (guerra / embargo)» tab: every TriggerCountry of the scenario
@@ -1782,8 +1998,9 @@ def scen_get(path, q):
         if path == '/api/scen/ai':
             return scenario_layers.ai_summary(scenario(q['name']), q['country'])
         if path == '/api/scen/validate':
-            names, adj = map_info()
-            return {'issues': scenario_issues(scenario(q['name']), names, adj, q.get('id'))}
+            s = scenario(q['name'])
+            names, adj = scen_map_info(s)
+            return {'issues': scenario_issues(s, names, adj, q.get('id'))}
         if path == '/api/files/list':
             return file_identify.list_dir(q.get('rel', ''))
         if path == '/api/files/identify':
@@ -1813,7 +2030,7 @@ def scen_post(path, p):
             draft.update(p['id'], dict(p.get('values') or {}))
             root = draft.s.get(p['id'])
             ids = {draft.s.eid(el) for el in root.iter('object')}
-            names, adjacency = map_info()
+            names, adjacency = scen_map_info(original)
             return {'issues': [issue for issue in draft.validate(names, adjacency) if issue.get('id') in ids]}
         if path == '/api/scen/add_child':
             s = scenario(p['name'])
@@ -1863,7 +2080,7 @@ def scen_post(path, p):
             if p.get('display'):
                 f = os.path.join(scenario_core.SCEN_ROOT, r['scenario'], 'scenario.xml')
                 raw = open(f, 'rb').read().decode('utf-8')
-                raw = re.sub(r'(name="strDisplayName" value=")[^"]*(")', lambda m: m.group(1) + p['display'].replace('"', "'") + m.group(2), raw, count=1)
+                raw = re.sub(r'(name="strDisplayName" value=")[^"]*(")', lambda m: m.group(1) + scenario_layers.xml_attr(p['display']) + m.group(2), raw, count=1)
                 open(f, 'wb').write(raw.encode('utf-8'))
             return {'name': r['scenario'], 'pack': scenario_core.pack_of(scenario(r['scenario']))}
         if path == '/api/scen/mh2_import':
@@ -1905,9 +2122,14 @@ def scen_post(path, p):
             raise ValueError('no está el proyecto del regionpack %s en el editor: instálalo desde el editor de regiones' % ' o '.join(p.get('packs') or []))
         if path == '/api/scen/new_scratch':
             # empty scenario on a regionpack (no nations): nations are added later when creating regions
-            name = scenario_new.create_scenario(p['name'], p['pack'], p.get('template') or None, p.get('display') or None, p.get('description') or None)
+            # create_scenario checks the pack (missing, installed or project-only) before writing anything
+            name = scenario_new.create_scenario(p['name'], p.get('pack'), p.get('template') or None, p.get('display') or None, p.get('description') or None)
             scenario_extra.ensure_dirs(os.path.join(scenario_core.SCEN_ROOT, name))
-            return {'name': name, 'template': p.get('template') or '(plantilla del editor)'}
+            out = {'name': name, 'template': p.get('template') or '(plantilla del editor)'}
+            w = pack_not_installed(p['pack'])
+            if w:
+                out['warning'] = w
+            return out
         if path == '/api/scen/check_nations':
             s = scenario(p['name'])
             return {'errors': scenario_new.check_nations(s)}
@@ -1964,10 +2186,11 @@ def scen_post(path, p):
         if path == '/api/scen/partisans':
             s = scenario(p['name'])
             return {'notes': scenario_core.set_partisans(s, bool(p['enable'])), 'partisans': scenario_core.partisans_state(s),
-                    'dirty': sorted(os.path.basename(x) for x in st.dirty)}
+                    'dirty': _dirty_of(s)}
         if path in ('/api/scen/event_template', '/api/scen/event_when', '/api/scen/event_remove', '/api/scen/ai_rule', '/api/scen/event_add',
                     '/api/scen/terrain', '/api/scen/terrain_delete', '/api/scen/culture', '/api/scen/culture_delete', '/api/scen/terrain_color',
-                    '/api/scen/country_cultures', '/api/scen/country_stockpile'):
+                    '/api/scen/country_cultures', '/api/scen/country_stockpile',
+                    '/api/scen/choice_remove', '/api/scen/choice_add', '/api/scen/near_defeat', '/api/scen/part_remove', '/api/scen/ai_weights'):
             # events (templates, date/turn, remove with its chain), AI rules, terrain types and cultures
             s = scenario(p['name'])
             E, i = scenario_events, None
@@ -1979,8 +2202,25 @@ def scen_post(path, p):
                 notes = E.remove_chain(s, p['id'])
             elif path == '/api/scen/event_add':
                 notes = E.event_add(s, p['id'], p['what'], p.get('spec') or {}, p.get('choice'))
+            elif path == '/api/scen/choice_remove':
+                notes = E.choice_remove(s, p['id'], p['choice'])
+            elif path == '/api/scen/choice_add':
+                notes = E.choice_add(s, p['id'], p['label'], p.get('effects') or [])
+            elif path == '/api/scen/part_remove':          # ✕ on a condition or effect of the event card (several ids: all or nothing)
+                notes = E.remove_part(s, list(p.get('ids') or []))
+            elif path == '/api/scen/ai_weights':           # AI weight of a 2-choice window
+                notes = E.ai_weights_set(s, p['id'], p.get('weights'))
+            elif path == '/api/scen/near_defeat':          # country checkbox «Crisis al perder la patria»
+                notes = E.near_defeat_set(s, p['country'], p.get('enable') in (True, 1, 'true', '1'))
             elif path == '/api/scen/ai_rule':
                 op = p['op']
+                # AI writes only inside the scenario folder (the 4.4.2 fork's ai_ref/ai_map/ai_clone wrote ScenarioDefaults)
+                if op in ('goal', 'operation') and not p.get('id'):
+                    _ai_own(s, E._pd(s, p['country']))
+                elif op == 'trigger' and not p.get('id'):
+                    _ai_own(s, s.countries().get(p['country']))
+                for x in ([p['id']] if p.get('id') else []) + (list(p.get('ids') or []) if op == 'triggers_bulk' else []):
+                    _ai_own(s, st.get(x))
                 if op == 'goal':
                     i, notes = E.ai_goal_set(s, p['country'], p.get('goal_type') or 'HGoalHelpCountryWinWar', p['a'], p['b'], p.get('id'))
                 elif op == 'operation':
@@ -2008,6 +2248,47 @@ def scen_post(path, p):
             else:
                 notes = E.terrain_delete(s, p['id'], p.get('to'))
             return {'id': i, 'notes': scenario_i18n.L(notes), 'dirty': _dirty_of(s)}
+        if path == '/api/scen/near_defeat_countries':       # {countries, fixed}: the «Crisis al perder la patria» checkbox state
+            s = scenario(p['name'])
+            return dict(scenario_events.near_defeat_countries(s), dirty=_dirty_of(s))
+        if path in ('/api/scen/rows_remove', '/api/scen/levels', '/api/scen/levels_save', '/api/scen/levels_preset',
+                    '/api/scen/ai_global', '/api/scen/ai_global_save', '/api/scen/ai_characters', '/api/scen/wipe_events', '/api/scen/wipe_ai'):
+            # scenario-wide tools: mass remove, infrastructure levels, global AI rules, AI character, «Borrar eventos / datos de IA»
+            import scenario_tools
+            s = scenario(p['name'])
+            T = scenario_tools
+            wipe = path in ('/api/scen/wipe_events', '/api/scen/wipe_ai')
+            if path in ('/api/scen/levels', '/api/scen/ai_global', '/api/scen/ai_characters') or (wipe and not p.get('apply')):
+                # reads (and the wipes' dry run, the count the confirm dialog shows): the tool's data plus dirty
+                r = (T.levels_get(s, p['kind']) if path == '/api/scen/levels' else T.ai_global_get(s) if path == '/api/scen/ai_global' else
+                     T.ai_characters(s) if path == '/api/scen/ai_characters' else
+                     T.wipe_events(s, False, p.get('keep_mod', True) is not False) if path == '/api/scen/wipe_events' else T.wipe_ai(s, False))
+                r = dict(r) if isinstance(r, dict) else {'rows' if path == '/api/scen/levels' else 'values': r}
+                r['notes'] = scenario_i18n.L(r.get('notes') or [])
+                r['dirty'] = _dirty_of(s)
+                return r
+            shared = list(getattr(s, 'external', []))
+            if path == '/api/scen/rows_remove':
+                notes = T.rows_remove(s, p.get('ids') or [])
+            elif path == '/api/scen/levels_save':
+                notes = T.levels_save(s, p['kind'], p.get('rows') or [])
+            elif path == '/api/scen/levels_preset':
+                notes = T.levels_preset(s, p['src'])
+            elif path == '/api/scen/wipe_events':
+                r = T.wipe_events(s, True, p.get('keep_mod', True) is not False)
+                notes = r.get('notes') or []
+            elif path == '/api/scen/wipe_ai':
+                r = T.wipe_ai(s, True)
+                notes = r.get('notes') or []
+            else:
+                notes = T.ai_global_save(s, p.get('values') or {})
+            # a shared ScenarioDefaults file copied into the scenario (_localize) that no open scenario loads any more
+            # leaves the store: ids another page or API client still holds must not edit the stale shared copy
+            used = {x for o in SCEN.values() for x in o.paths}
+            gone = [x for x in shared if x not in used and x not in st.dirty and x in st.docs]
+            if gone:
+                st.revert(gone)
+            return {'notes': scenario_i18n.L(notes), 'dirty': _dirty_of(s)}
         if path == '/api/scen/war_event':
             s = scenario(p['name'])
             i, notes = scenario_core.create_war_event(s, p['attacker'], p['target'], p['date'], p.get('pct', 80))
@@ -2017,6 +2298,10 @@ def scen_post(path, p):
             r = scenario_layers.toggle_historic(s, p['country'], p['region'])
             r['dirty'] = _dirty_of(s)
             return r
+        if path == '/api/scen/historic_all':      # «todas las regiones actuales»: add them to (or replace) the historic list
+            s = scenario(p['name'])
+            notes = scenario_layers.historic_all(s, p['country'], p.get('mode') or 'add', bool(p.get('controlled')))
+            return {'notes': scenario_i18n.L(notes), 'dirty': _dirty_of(s)}
         if path == '/api/scen/alliance_toggle':
             s = scenario(p['name'])
             r = scenario_layers.toggle_alliance(s, p['alliance'], p['country'])
@@ -2111,6 +2396,7 @@ def scen_post(path, p):
                 out['missing'] = [x['name'] for x in plan['add']]
                 out['poblacion_ref'] = bool(scenario_layers.pack_pop_table(pack))
                 out['extra'] = [x['name'] for x in plan['remove']]
+                out['renamed'] = renamed_of(plan)
             except ValueError as e:
                 out['pack_error'] = str(e)
             iss = s.validate()
@@ -2242,7 +2528,10 @@ def scen_post(path, p):
             # lists for the «Añadir» dialog: resources, unit templates, countries, sea and land regions
             s = scenario(p['name'])
             P = scenario_core.prop
-            return {'resources': sorted({P(x, 'strResource') for x in s.all('Producer') if P(x, 'strResource')}),
+            producers = {P(x, 'strResource') for x in s.all('Producer') if P(x, 'strResource')}
+            return {'resources': sorted(producers),
+                    # every stockpile resource an event can give (Food, Armaments, Consumer too), as the validator accepts
+                    'stock_resources': sorted(set(scenario_events.STOCK_RESOURCES) | producers | {P(x, 'strName') for x in s.all('Resource') if P(x, 'strName')}),
                     'units': sorted(P(t, 'strName') for t in s.all('UnitTemplate')),
                     'countries': sorted(s.countries()), 'land': sorted(P(r, 'strName') for r in s.regions(sea=False)),
                     'sea': sorted(P(r, 'strName') for r in s.regions(sea=True)),
@@ -2405,7 +2694,8 @@ def scen_post(path, p):
                 pack = scenario_core.pack_of(s)
                 try:
                     missing, extra = scenario_layers.pack_mismatch(s, pack)
-                except ValueError:
+                except (ValueError, OSError, ET.ParseError) as e:      # pack not installed or unreadable: save anyway, warn in the log
+                    log('aviso: no se pudo comprobar el regionpack %s de %s al guardar: %s' % (pack, p['name'], e))
                     missing, extra = [], []
                 if missing or extra:
                     return {'needs_fit': True, 'pack': pack, 'missing': missing, 'extra': extra}
@@ -2446,6 +2736,8 @@ SAVE_CACHE = {}     # (path, mtime, scenario) -> SaveData
 
 
 def _save_for(s, path):
+    if not path:
+        raise ValueError('falta la partida')
     path = os.path.abspath(path)
     if not path.lower().endswith('.mlc') or not os.path.isfile(path):
         raise ValueError('no es una partida guardada (.mlc): %s' % path)
@@ -2460,7 +2752,7 @@ def _dirty_of(s):
     # everything unsaved inside the scenario folder: also game/stringTable.xml, which is not in s.paths
     # (otherwise, after «Adecuar» with only texts changed, «Guardar escenario» stayed disabled)
     base = os.path.abspath(s.dir) + os.sep
-    return sorted(os.path.relpath(x, s.dir).replace(os.sep, '/') if not x in s.paths else os.path.basename(x)
+    return sorted(os.path.relpath(x, s.dir).replace(os.sep, '/') if os.path.abspath(x).startswith(base) else os.path.basename(x)
                   for x in scenario_core.STORE.dirty if x in s.paths or os.path.abspath(x).startswith(base))
 
 
@@ -2504,7 +2796,10 @@ def gamelog_api(path, p):
     if path == '/api/gamelog/report':
         game_log_report.LOGS = os.path.join(ROOT, 'logs')
         f = p.get('file')
-        r = game_log_report.analyze(os.path.join(game_log_report.LOGS, os.path.basename(f)) if f else None)
+        fp = os.path.join(game_log_report.LOGS, os.path.basename(f)) if f else None
+        if fp and not os.path.isfile(fp):      # not "no load attempts": the named log is not there
+            return {'error': 'no existe logs/%s (sin archivo se muestra el más reciente)' % os.path.basename(f)}
+        r = game_log_report.analyze(fp)
         r['running'] = bool(GAMELOG['thread'] and GAMELOG['thread'].is_alive())
         return r
     raise KeyError(path)
@@ -2516,7 +2811,7 @@ def cmp_get(path, q):
             return {'sources': scenario_compare.sources(), 'scenarios': scenario_core.scenarios(), 'loaded': sorted(SCEN),
                     'game': gamepaths.CURRENT[0]}
         if path == '/api/save/list':
-            return {'root': savegame.SAVES_ROOT, 'saves': savegame.list_saves(), 'scenarios': scenario_core.scenarios()}
+            return {'root': ' ; '.join(savegame.saves_roots()), 'saves': savegame.list_saves(), 'scenarios': scenario_core.scenarios()}
     raise KeyError(path)
 
 
@@ -2540,8 +2835,8 @@ def cmp_post(path, p):
             r['dirty'] = _dirty_of(tgt)
             return r
         if path == '/api/save/plan':
-            s = scenario(p['scenario'])
-            sv = _save_for(s, p['path'])
+            s = scenario(p.get('scenario'))
+            sv = _save_for(s, p.get('path'))
             rep = savegame.pack_report(s, sv)
             pl = savegame.plan(s, sv, {'alias': rep['alias']})
             summ = sv.summary()
@@ -2549,8 +2844,9 @@ def cmp_post(path, p):
             return {'summary': summ, 'plan': pl, 'pack': rep, 'dirty': _dirty_of(s)}
         if path == '/api/save/create':
             # new scenario (separate folder) from the saved game; the base scenario is not touched
-            s = scenario(p['scenario'])
-            r = savegame.create_scenario(scenario_core.SCEN_ROOT, s.name, os.path.abspath(p['path']), p['new_name'],
+            s = scenario(p.get('scenario'))
+            _save_for(s, p.get('path'))       # checks the save before copying (usually cached by the plan)
+            r = savegame.create_scenario(scenario_core.SCEN_ROOT, s.name, os.path.abspath(p['path']), p.get('new_name'),
                                          p.get('owners', True), p.get('ipus', True), p.get('forces', True), p.get('adapt', True))
             log('partida → escenario %s (desde %s): %s' % (r['scenario'], s.name, '; '.join(r['notes'])))
             return r
@@ -2736,9 +3032,24 @@ def xconvert_check(scen, pack):
     return out
 
 
-def xconvert_api(p):
+class Cancelled(BaseException):
+    """The page went away during a conversion: raised from its progress/log calls, so the half-made output is removed.
+    BaseException: a broad «except Exception» inside the conversion must not swallow it."""
+
+
+def _watch(gone, fn):
+    """fn (a progress step or log) that first stops the job if the page that asked for it went away."""
+    def f(*a):
+        if gone is not None and gone():
+            raise Cancelled()
+        return fn(*a)
+    return f
+
+
+def xconvert_api(p, gone=None):
     """Converts the scenario and/or the regionpack (as installed) to the other game. Never overwrites."""
     import convert_scenario
+    import inspect
     import port_regionpack
     src = gamepaths.CURRENT[0]
     dst = 'gold' if src == 'mh1' else 'mh1'
@@ -2755,12 +3066,22 @@ def xconvert_api(p):
     if pack and os.path.exists(os.path.join(gamepaths.maps_dir(dst), pack_out)):
         raise ValueError('ya existe el regionpack %s en %s (no se sobrescribe)' % (pack_out, gamepaths.GAMES[dst]['short']))
     if pack:
-        res['regionpack'] = port_regionpack.port_pack(pack, src, dst, pack_out, log=log)
+        progress.step(0, 'Convirtiendo el regionpack %s' % pack)
+        # shortcut: port_pack reports steps only once it takes step=(pct 0-100, label); until then the bar shows just this label
+        kw = {'step': _watch(gone, lambda pct, label=None: progress.step(pct / 2, label))} \
+            if 'step' in inspect.signature(port_regionpack.port_pack).parameters else {}
+        res['regionpack'] = port_regionpack.port_pack(pack, src, dst, pack_out, log=_watch(gone, log), **kw)
     if scen:
-        rep = convert_scenario.convert(os.path.join(scenario_core.SCEN_ROOT, scen), dst,
-                                       os.path.join(gamepaths.scen_root(dst), scen_out), src,
-                                       infra=p.get('infra', 'auto'), skip_images=bool(p.get('skip_images')), regionpack='no', log=log,
-                                       step=lambda pct, label: progress.step(50 + pct / 2, label))
+        base, span = (50, 50) if pack else (0, 100)      # a scenario alone uses the whole bar
+        try:
+            rep = convert_scenario.convert(os.path.join(scenario_core.SCEN_ROOT, scen), dst,
+                                           os.path.join(gamepaths.scen_root(dst), scen_out), src,
+                                           infra=p.get('infra', 'auto'), skip_images=bool(p.get('skip_images')), regionpack='no',
+                                           log=_watch(gone, log), step=_watch(gone, lambda pct, label=None: progress.step(base + pct * span / 100, label)))
+        except Cancelled:
+            if pack:      # the whole job is undone: the pack ported just before would block the retry («ya existe»)
+                shutil.rmtree(res['regionpack']['regionpack'], ignore_errors=True)
+            raise
         old = convert_scenario.map_of(rep['salida'])
         if pack and old == pack and pack_out != pack:
             convert_scenario.retarget_map(rep['salida'], pack, pack_out)
@@ -2772,8 +3093,8 @@ def xconvert_api(p):
     return res
 
 
-def convert_scenario_api(p):
-    """Converts a scenario of the current game (or from a folder) to the other game, in a copy."""
+def convert_scenario_api(p, gone=None):
+    """Converts a scenario of the current game (or from a folder) to the other game, in a copy. gone(): the page went away (cancel)."""
     import convert_scenario
     src = p.get('dir') or os.path.join(scenario_core.SCEN_ROOT, p['name'])
     if not os.path.isdir(src):
@@ -2785,10 +3106,10 @@ def convert_scenario_api(p):
         out = os.path.join(gamepaths.scen_root(dst_game), out)
     rep = convert_scenario.convert(src, dst_game, out, src_game, colors=bool(p.get('colors')), infra=p.get('infra', 'auto'),
                                    units_only=bool(p.get('units_only')), complete_new=p.get('complete_new', True),
-                                   restore_research=p.get('restore_research', True),
+                                   restore_research=bool(p.get('restore_research')),
                                    remove_partisan_event=p.get('remove_partisan_event', True),
-                                   skip_images=bool(p.get('skip_images')), regionpack=p.get('regionpack', 'auto'), log=log,
-                                   step=progress.step)
+                                   skip_images=bool(p.get('skip_images')), regionpack=p.get('regionpack', 'auto'),
+                                   log=_watch(gone, log), step=_watch(gone, progress.step))
     rep['resumen'] = convert_scenario.summary(rep)
     return rep
 
@@ -2861,15 +3182,15 @@ def main():
     a = ap.parse_args()
     ARGS = a
     # one server per port: on Windows several can share it and an old one would answer with old code
-    import socket
-    with socket.socket() as probe:
-        probe.settimeout(0.5)
-        if probe.connect_ex(('127.0.0.1', a.puerto)) == 0:
-            url = 'http://localhost:%d' % a.puerto
-            print('Ya hay un editor abierto en %s: se usa ese (ciérralo antes si quieres reiniciarlo).' % url)
-            if not a.no_abrir:
-                webbrowser.open(url)
-            return
+    import mheditor_app
+    if mheditor_app.port_taken_by_other(a.puerto):      # another program holds the port: says so (before: «se usa ese» and exit 0)
+        sys.exit(1)
+    if mheditor_app.server_up(a.puerto):
+        url = 'http://localhost:%d' % a.puerto
+        print('Ya hay un editor abierto en %s: se usa ese (ciérralo antes si quieres reiniciarlo).' % url)
+        if not a.no_abrir:
+            webbrowser.open(url)
+        return
     # the «Volver» history is only valid within a session: on start the one left in ALL projects is deleted
     # (before, only in the one being opened, and each save copied the whole background: GB in regionpacks never reopened).
     # Here, and not earlier: if another editor is already open (above) its session keeps using its own
@@ -2879,6 +3200,7 @@ def main():
             if d.isdigit() or d == 'rehacer':
                 shutil.rmtree(os.path.join(h, d), ignore_errors=True)
     ThreadingHTTPServer.allow_reuse_address = False
+    ThreadingHTTPServer.request_queue_size = 128     # default 5: a burst of tiles/flags got «connection refused» on Windows
     gamepaths.select(a.juego or gamepaths.load_choice(), remember=bool(a.juego) and not a.escenarios)   # a test server keeps the user's game
     if a.escenarios:
         scenario_core.SCEN_ROOT = os.path.abspath(a.escenarios)
@@ -2895,7 +3217,7 @@ def main():
         ver = re.search(r"VERSION = '([^']+)'", open(os.path.join(HERE, 'editor', 'i18n.js'), encoding='utf-8').read()).group(1)
     except (OSError, AttributeError):
         ver = '?'
-    diag_log.start(ROOT, {'version': ver, 'game': gamepaths.CURRENT[0], 'game_dir': gamepaths.path(), 'scen_root': scenario_core.SCEN_ROOT, 'data_root': ROOT,
+    diag_log.start(scenario_core.SCEN_ROOT if a.escenarios else ROOT, {'version': ver, 'game': gamepaths.CURRENT[0], 'game_dir': gamepaths.path(), 'scen_root': scenario_core.SCEN_ROOT, 'data_root': ROOT,
                           'project': a.proyecto, 'scenarios': a.escenarios, 'pack': a.pack, 'port': a.puerto})
     select_pack(a.pack)
     srv = ThreadingHTTPServer(('127.0.0.1', a.puerto), Handler)

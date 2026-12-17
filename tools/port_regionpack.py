@@ -44,7 +44,46 @@ def _block_share(a, b):
     return float((bx != by).any(1).mean()) if len(bx) else 0.0
 
 
-def port_pack(pack, src, dst, out_name=None, log=print):
+def _alive(pid):
+    """Is that process still running (the port that owns a '.parcial')?"""
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k32 = ctypes.WinDLL('kernel32')
+    h = k32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    try:
+        return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259      # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
+
+
+def clean_stale(maps):
+    """Removes the '<name>.parcial' of ports whose process is gone (the editor was closed or killed mid-port: no except
+    runs then). One being built by a live process (its PID in .pid) is left alone, and so is any '.parcial' folder
+    without our .pid file: it is not one of ours."""
+    gone = []
+    for d in os.listdir(maps) if os.path.isdir(maps) else ():
+        if not d.endswith('.parcial') or not os.path.isfile(os.path.join(maps, d, '.pid')):
+            continue
+        try:
+            pid = int(open(os.path.join(maps, d, '.pid')).read())
+        except (OSError, ValueError):
+            continue          # not a PID we wrote
+        if not _alive(pid):
+            shutil.rmtree(os.path.join(maps, d), ignore_errors=True)
+            gone.append(d)
+    return gone
+
+
+def port_pack(pack, src, dst, out_name=None, log=print, step=None):
+    """step(pct 0-100, label): progress for the editor's loading bar."""
     sp = os.path.join(gamepaths.maps_dir(src), pack)
     sw = os.path.join(gamepaths.maps_dir(src), 'World')
     dw = os.path.join(gamepaths.maps_dir(dst), 'World')
@@ -53,12 +92,18 @@ def port_pack(pack, src, dst, out_name=None, log=print):
         raise ValueError('no existe el regionpack %s en %s' % (pack, gamepaths.GAMES[src]['short']))
     if os.path.exists(out):
         raise ValueError('ya existe %s (no se sobrescribe)' % out)
+    for d in clean_stale(gamepaths.maps_dir(dst)):
+        log('borrado %s (conversión interrumpida)' % d)
     # built in a side folder and renamed at the end: a failed port (out of memory in WorldTGW) left a half pack that
-    # blocked the next try
+    # blocked the next try. The .pid inside tells clean_stale whether its port is still running
     tmp = out + '.parcial'
     shutil.rmtree(tmp, ignore_errors=True)
     try:
-        res = _port(sp, sw, dw, tmp, src, dst, log)
+        os.makedirs(tmp)
+        with open(os.path.join(tmp, '.pid'), 'w') as f:
+            f.write(str(os.getpid()))
+        res = _port(sp, sw, dw, tmp, src, dst, log, step or (lambda pct, label=None: None))
+        os.remove(os.path.join(tmp, '.pid'))
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -68,14 +113,22 @@ def port_pack(pack, src, dst, out_name=None, log=print):
     return res
 
 
-def _port(sp, sw, dw, out, src, dst, log):
+def _port(sp, sw, dw, out, src, dst, log, step):
     pack = os.path.basename(sp)
     orig = os.path.join(gamepaths.map_backup(src), 'OperationalTerrain')
     ot = lambda d: os.path.join(d, 'art', 'OperationalTerrain')
     vanilla = lambda n: os.path.join(orig, n) if os.path.exists(os.path.join(orig, n)) else os.path.join(ot(sw), n)
-    changed = [n for n in sorted(os.listdir(ot(sp))) if port_tiles.NAME.match(n) and not same(os.path.join(ot(sp), n), vanilla(n))]
+    names = [n for n in sorted(os.listdir(ot(sp))) if port_tiles.NAME.match(n)]
+    changed = []
+    for k, n in enumerate(names):      # reads every texture twice: tens of seconds on a cold disk, so it reports progress
+        if k % 10 == 0:
+            step(20 * k // len(names), 'Comparando las texturas de %s' % pack)
+        if not same(os.path.join(ot(sp), n), vanilla(n)):
+            changed.append(n)
     log('%s: %d texturas cambiadas respecto al World original de %s' % (pack, len(changed), gamepaths.GAMES[src]['short']))
+    step(20, 'Copiando las texturas de %s' % gamepaths.GAMES[dst]['short'])
     shutil.copytree(os.path.join(dw, 'art'), os.path.join(out, 'art'))
+    step(40, 'Copiando el mapa')
     os.makedirs(os.path.join(out, 'xml'))
     for f in BINARIES:
         shutil.copy2(os.path.join(sp, 'xml', f), os.path.join(out, 'xml', f))
@@ -93,6 +146,7 @@ def _port(sp, sw, dw, out, src, dst, log):
         shutil.copy2(os.path.join(sp, mm), os.path.join(out, mm))
     # a texture that is the pack's own background (almost every block differs from vanilla) is copied as is: the colour
     # model of port_tiles is for retouches painted on the vanilla terrain (and with a whole new world it runs out of memory)
+    step(50, 'Trasladando las texturas cambiadas')
     own = [n for n in changed if _block_share(os.path.join(ot(sp), n), vanilla(n)) > 0.9]
     for n in own:
         shutil.copy2(os.path.join(ot(sp), n), os.path.join(ot(out), n))
@@ -105,7 +159,9 @@ def _port(sp, sw, dw, out, src, dst, log):
             for n in changed:
                 shutil.copy2(vanilla(n), os.path.join(o, n))
                 shutil.copy2(os.path.join(ot(sp), n), os.path.join(m, n))
-            port_tiles.port(o, m, ot(dw), ot(out), log=lambda *a: None)
+            done = []      # port_tiles logs once per tile it writes: that drives 50-99%
+            port_tiles.port(o, m, ot(dw), ot(out), log=lambda *a: (done.append(1), step(50 + 49 * len(done) // len(changed))))
+    step(100, 'Regionpack convertido')
     log('properties.xml de %s' % gamepaths.GAMES[dst if use_dst else src]['short'])
     return {'texturas_trasladadas': len(changed), 'texturas_copiadas': len(own)}
 

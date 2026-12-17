@@ -24,7 +24,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 EDITOR = os.path.join(HERE, 'editor')
 SKIP_WEB = {'i18n.js', 'ai_chat.js'}            # the dictionary itself; the AI chat is not published yet
-SKIP_PY = {'i18n_extract.py', 'ai_chat.py', 'scenario_i18n.py'}
+SKIP_PY = {'i18n_extract.py', 'ai_chat.py', 'scenario_i18n.py', 'mh_mcp.py'}   # mh_mcp: messages for LLM clients, never shown in the editor
 DICT = os.path.join(EDITOR, 'i18n_en.json')
 I18N_JS = os.path.join(EDITOR, 'i18n.js')
 HOLE = '\x00'                                   # sitio de un dato dentro de un texto

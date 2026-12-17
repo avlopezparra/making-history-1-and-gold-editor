@@ -40,9 +40,21 @@ KNOWN = [
     (r'invalid region ID',
      'Una región del escenario no existe en el mapa de su regionpack.',
      'Usa «Adecuar» en el editor de regiones para que el escenario coincida con el mapa.'),
+    (r'ScenarioInfo object contains name .* which does not match directory',
+     'El nombre del escenario (strName en scenario.xml) no es igual al nombre de su carpeta: el juego no lo carga.',
+     'Renombra la carpeta o cambia strName para que sean idénticos (mayúsculas, espacios y puntos incluidos).'),
     (r'Failed to load scenario named',
      'El juego no pudo leer el escenario.',
      'Revisa los errores de archivo anteriores.'),
+    (r'Fatal Error in file|An exception occurred',
+     'Un XML del escenario está mal formado (etiqueta sin cerrar, archivo cortado…) y el juego no puede leerlo.',
+     'Corrige el archivo indicado en la línea y columna del mensaje, o vuelve a guardar el escenario en el editor.'),
+    (r"Can't find scenario|Unknown scenario name",
+     'El juego no encuentra el escenario: la carpeta no existe o su scenario.xml no se pudo leer.',
+     'Comprueba que la carpeta del escenario está en Modern Europe/system/scenarios y corrige los errores de archivo anteriores.'),
+    (r'Error creating game',
+     'El juego no pudo crear la partida.',
+     'Revisa los demás errores de este intento; si no hay ninguno, mira el log completo.'),
 ]
 # names grouped into the list of a single failure
 ITEMS = [r'player named "([^"]+)"', r'for country \d+ (.+?) in \d+', r'Project (\w+) \d+ ResearchProj', r'for map (\w+)']
@@ -51,7 +63,9 @@ SKIP = r'InitGame failed|AddGame|CreateGame|failed to execute|InitGameValidation
 
 def latest():
     files = sorted(glob.glob(os.path.join(LOGS, 'juego_*.log')), key=os.path.getmtime)
-    return files[-1] if files else None
+    # a capture stopped before the game ran leaves an empty log: it used to hide the previous useful one
+    full = [f for f in files if os.path.getsize(f) > 0]
+    return (full or files)[-1] if files else None
 
 
 def _explain(msg):
@@ -94,13 +108,13 @@ def analyze(path=None):
             if 'Finished running game loop' in msg or 'failed to execute' in msg:
                 continue
             cur = new(None)                # attempt without ui/ folder: the log does not give the scenario name
-        text = lvl.group(2)
+        text = lvl.group(2).strip()        # the game writes "1:: Error in file ...": the space broke the anchored match below
         st = re.search(r'failed on (\w+)', text)
         if st and not cur['stage']:
             cur['stage'] = st.group(1)
         if re.search(SKIP, text):
             continue
-        fm = re.match(r'(?:Fatal )?Error in file (.+?): (.*)', text)
+        fm = re.match(r'(?:Fatal )?Error in file (.+?)(?: near \([\d, ]+\))?: (.*)', text)
         f, body = (os.path.basename(fm.group(1)), fm.group(2)) if fm else (None, text)
         why, todo = _explain(text)
         items = [x.group(1) for r in ITEMS for x in [re.search(r, text)] if x]

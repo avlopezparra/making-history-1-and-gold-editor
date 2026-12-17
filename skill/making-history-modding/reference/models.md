@@ -37,15 +37,18 @@ The paths always read `/../Modern Europe/system/ui/art/3D/...`, but the game **l
 - **Preview**, then **Save to scenario and link**.
 
 ## What «Save to scenario and link» writes
-- `scenarios\<Scenario>\ui\art\3D\Custom\<Sprite>.nif` (+ `<Sprite>.kf` if the template has its own). Every new or edited
-  texture is written next to it as `<Sprite>_<n>.tga` (uncompressed, power-of-two sides) and the `.nif` names it by **bare file
+- `scenarios\<Scenario>\ui\art\3D\Custom\<stem>.nif` (+ `<stem>.kf` if the template has its own). `<stem>` is the Sprite
+  name in ASCII: accents dropped, every other character outside letters, digits, `-`, `_` and space replaced by `_`, at most
+  64 characters (`Señor Tank.2` -> `Senor Tank_2`); if another Sprite's Custom model already uses that stem (ignoring case and
+  spaces vs underscores) `_2`, `_3`... is added. The Sprite's `fileName` shows the exact name. Every new or edited
+  texture is written next to it as `<stem with spaces as _>_<n>.tga` (uncompressed, power-of-two sides) and the `.nif` names it by **bare file
   name** (no folder: a full path shows pink in game), as the working mods and NifSkope's «Add texture» do. The template's own
   external textures are copied next to it (.png/.jpg converted to .tga); a *different* file with the same name already in
   `Custom\` gets its own name. An existing `.nif`/`.kf`/`.tga` is backed up first in `backup\modelos\<date>\`.
 - Verified in MH1 (2026-12-06, test scenario built from `tools/check_models_e2e.py` output): OBJ, FBX and .nif imports (the
   .nif with an external texture under an absolute path) and texture edits all render with their external `.tga`, with the
   country insignia on `NationLogo`; no load errors in the game log.
-- The Sprite's `fileName` is pointed to `/../Modern Europe/system/ui/art/3D/Custom/<Sprite>.nif` and **that SpriteLib file is
+- The Sprite's `fileName` is pointed to `/../Modern Europe/system/ui/art/3D/Custom/<stem>.nif` and **that SpriteLib file is
   saved** in the same click (only that one; other pending SpriteLib edits, e.g. a 3D scale, wait for their own Save).
   **Save SpriteLib** in «Link to the unit» is only for such leftovers.
 - **DisplayLibraries**: a scenario without its own `SpriteLib*.xml` first gets a copy of the current game's sprite
@@ -142,14 +145,14 @@ All mods do this: ship the game's whole `DisplayLibraries` in `scenarios\<S>\Dis
 1. **Same-path override**: put the `.nif` at the official relative path under `scenarios\<S>\ui\art\3D\...`; no XML
    change (1836, most of TMW Reloaded).
 2. **Repoint a Sprite**: change the Sprite's `fileName` in the scenario's `SpriteLib*.xml` (what the editor writes:
-   `/../Modern Europe/system/ui/art/3D/Custom/<Sprite>.nif`; Deadlock repoints 115 Sprites).
+   `/../Modern Europe/system/ui/art/3D/Custom/<stem>.nif`; Deadlock repoints 115 Sprites).
 3. **New Sprite** + entries in `MKDTableUnitTemplatesLand.xml`, `...LandCombat.xml`, `...LandDecals.xml`,
    `MKDTableTemplateAliasesLand.xml`, `MKDKeySet.xml` as needed (Deadlock lancers, DH «Modern *»).
 
 ## Check the result
 1. The info panel and **Validate** (scenario editor) show no model warnings.
-2. The files exist: `scenarios\<Scenario>\ui\art\3D\Custom\<Sprite>.nif` and the textures next to it; the scenario's
-   `DisplayLibraries\SpriteLib*.xml` points the Sprite to `.../Custom/<Sprite>.nif`.
+2. The files exist: `scenarios\<Scenario>\ui\art\3D\Custom\<stem>.nif` and the textures next to it; the scenario's
+   `DisplayLibraries\SpriteLib*.xml` points the Sprite to `.../Custom/<stem>.nif` (read the stem from that `fileName`).
 3. Reopen the editor (or reload the model list): the model still shows the new texture/mesh.
 4. `python tools/check_models_e2e.py [--game gold --port 8792]` runs the whole list/preview/import/save/reopen cycle on a
    scratch copy and checks each saved `.nif` structurally.

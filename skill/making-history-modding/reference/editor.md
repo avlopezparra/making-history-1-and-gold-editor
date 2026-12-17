@@ -1,4 +1,4 @@
-# MHEditor 4.1 (map, scenario, image and 3D model editors)
+# MHEditor 4.4 (map, scenario, image and 3D model editors)
 Start it as in `SKILL.md`: `MHEditor.exe`, or from source `python tools/editor_server.py` → `http://localhost:8765` (map /
 regions), `/scenario` (scenario editor), `/imagenes` (images), `/modelos` (3D models, `models.md`). The **MH1 / Gold**
 selector at the top picks the game (the «MH1 folder…» / «Gold folder…» entries point to an install the editor did not find).
@@ -6,7 +6,8 @@ UI language: Spanish / English / Русский selector (labels below are Engli
 
 Nothing is written to the game until **Save scenario** / **Install** / a conversion or import. Undo is the regionpack
 changelog plus Undo/Redo and Volver/Redo; file backups (`backup\`) only when the editor is started with env `MH_RESPALDOS=1`.
-Test against copies: `python tools/editor_server.py --proyecto <tmp>\proyecto --respaldo <tmp>\respaldo --escenarios <tmp>\escen --no-abrir --puerto 8790`.
+Test against copies: `python tools/editor_server.py --proyecto <tmp>\proyecto --respaldo <tmp>\respaldo --escenarios <tmp>\escen --no-abrir --puerto 8790`
+(that server writes its `MHEditor.log` in `<tmp>\escen`).
 
 ## Map (region) editor `/`
 - **View / ownership** mode: map coloured by owner; click a region → Owner / Controller, **Apply**; «Paint ownership»; **Save scenario**.
@@ -28,6 +29,12 @@ Test against copies: `python tools/editor_server.py --proyecto <tmp>\proyecto --
   Unit Models, Infrastructure, Unit Templates, Factory Outputs, Research Projects; object sheet or Map on the right.
 - **Apply** = in memory; **Save scenario** writes the XML; **Revert** drops unsaved changes. If a changed file is a shared
   ScenarioDefaults file, Save asks: replace the defaults (affects the listed scenarios) or save as a **new scenario** (a mod copy).
+  Automatic changes never write shared ScenarioDefaults files: region split/add/remove/rename, country rename and Adapt
+  (pack_sync) skip the references in those files and report «AVISO: … archivos compartidos de ScenarioDefaults …». To change
+  them, save as a new scenario first and repeat the change on the copy.
+- **＋ New scenario**, empty base: the Regionpack list includes packs that exist only in the map editor's project, marked
+  «(sin instalar en el juego)». `POST /api/scen/new_scratch` accepts them and answers with a `warning`: the game loads the
+  scenario only after **Install** of that pack in the region editor. A pack name that is neither installed nor a project is refused.
 - Changing a region's owner moves its block (with cities and producers) between country files. «＋ New» creates nations,
   fleets, air forces, alliances, wars, access, diplomacy, events and copies of units / factory outputs / research.
 - **Global Data › Regionpack**: switch the scenario's pack; **Adapt according to the changelog**. **Map compatibility…**
@@ -62,4 +69,8 @@ then **Read the latest log** (`load-errors.md`). **⟳ Refresh** re-reads the sc
 
 ## Images `/imagenes` and 3D models `/modelos`
 Images: scenario title/button, flags (from file, URL or Wikidata), country and unit icons, lobby portraits, anthems.
+Anthems are global (`Modern Europe\system\UI\SoundPack.xml` + `UI\sounds\`), written only by **Install**. File
+`sounds/anthem_<name>.wav` (lower case, accents dropped, only `a-z 0-9 space _ -` kept), track `Anthem<letters and digits>`;
+a non-ASCII name, or one whose track or WAV (case-insensitive) another country already uses, gets `_<6 hex chars>` added
+(`España` → `AnthemEspana_f13d24`, `anthem_espana_f13d24.wav`). Code: `tools/anthems.py` (`track_name`, `wav_rel`, `_names`).
 3D models: `models.md`.

@@ -2,12 +2,15 @@
 All little-endian; coordinates are float32 degrees (x = lon, y = lat). `map.xml` names the three files
 (`fileRegionData`, `fileTriShapeGroup`, `fileBorders`) and world bounds (-180..180, -90..105, bWrapX).
 The editor's `tools/mhmap.py` (`load_map(xml_folder)`, `save_map(m, xml_folder)`) round-trips all three byte-identically.
-Compare a modified map with its original (read-only; arguments are the two `xml` folders, optional region names add detail):
+Compare a modified map with its original (read-only; each argument is a regionpack folder or its `xml\` subfolder, the one
+holding borders.brd; optional region names add detail):
 ```
-python -I tools/check_map.py "<original pack>\xml" "<new pack>\xml" [Region1 Region2 ...]
+python tools/check_map.py "<original pack>" "<new pack>" [Region1 Region2 ...]
 ```
 Healthy output: `pasos de longitud cero: 0` and `bordes que NO son exactamente las aristas compartidas: 0`
-(it also lists changed/removed borders and invalid outlines of the touched regions).
+(it also lists changed/removed borders and invalid outlines of the touched regions). The outline check needs shapely: don't
+run it with `python -I` if shapely is in your user site-packages; a line `contornos: comprobación omitida` means it did not run.
+A folder without borders.brd exits 2 («no hay borders.brd en …»); an unknown region name prints «región no encontrada».
 Never hand-edit these binaries: use the region editor (it checks meshes before saving) or `mhmap` on a copy.
 
 ## regions.bin (region logic; World: 852 regions)

@@ -9,6 +9,7 @@ import copy
 import os
 import re
 import shutil
+import sys
 import time
 import tempfile
 import xml.etree.ElementTree as ET
@@ -23,6 +24,9 @@ BACKUPS = os.environ.get('MH_RESPALDOS') == '1'
 BACKUP_ROOT = os.path.join(os.environ.get('MH_ROOT') or os.path.join(HERE, '..'), 'backup')
 
 
+# nTurnDuration below 1 or empty: console.exe dies with STATUS_INTEGER_DIVIDE_BY_ZERO while creating the match
+M_TURN = ('Duración del turno no válida: tiene que ser un número entero de semanas, 1 o más (con 0, un número negativo '
+          'o vacío el juego se cuelga al crear la partida)')
 _ENUMS = {}
 
 
@@ -123,7 +127,7 @@ LABELS = {
     'nResearchPoints': 'Puntos de investigación', 'nNeededIPUs': 'IPUs necesarios', 'strBranchName': 'Rama',
     'strProgramName': 'Programa', 'bCompletedByDefault': 'Completado por defecto',
     'dateStart': 'Fecha de inicio', 'dateEnd': 'Fecha de fin', 'nScenarioDuration': 'Duración (turnos)',
-    'nTurnDuration': 'Duración del turno', 'nStartYear': 'Año de inicio', 'strDescription': 'Descripción', 'strVersion': 'Versión',
+    'nTurnDuration': 'Duración del turno (semanas)','nStartYear': 'Año de inicio', 'strDescription': 'Descripción', 'strVersion': 'Versión',
     'nStartMonth': 'Mes de inicio', 'nStartDay': 'Día de inicio', 'nEndYear': 'Año de fin', 'nEndMonth': 'Mes de fin', 'nEndDay': 'Día de fin',
     'strHistoricalComparison': 'Comparación histórica (texto al final)', 'nScenarioNumber': 'Orden en la lista de escenarios',
     'eScenarioType': 'Tipo de escenario', 'fileScenario': 'Archivo del escenario', 'fileGame': 'Archivo de partida',
@@ -134,9 +138,58 @@ COUNTRY_TYPE = {'COUNTRYTYPE_PLAYABLE': 'Playable', 'COUNTRYTYPE_FEATURED': 'Maj
 # values the game accepts (system/game/namespace.xml); another value makes the game not be created («Error creating game»)
 COUNTRY_TYPE_FIX = {'COUNTRYTYPE_MINOR': 'COUNTRYTYPE_NON_FEATURED', 'COUNTRYTYPE_MAJOR': 'COUNTRYTYPE_FEATURED'}
 FREE_TEXT = re.compile(r'^(strName|sid|vec|str?Description|strDisplayName|strTypeLabel|path|exp)')
+_ATTR = re.compile(r'(\s[\w:.-]+=")([^"]*)(")')
+
+
+# comments, CDATA and processing instructions are skipped whole; only real start tags have attributes
+_TAG = re.compile(r'<!--.*?-->|<!\[CDATA\[.*?\]\]>|<[!?][^>]*>|<[\w:.-]+(?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|\'[^\']*\'))*\s*/?>', re.S)
+_REF = re.compile(r'&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|amp|apos|quot);')
+_ENT = {'lt': '<', 'gt': '>', 'amp': '&', 'apos': "'", 'quot': '"'}
+
+
+def _xml_unescape(v):
+    """XML (not HTML) reference decoding: &#150; is U+0096, as the parser reads it."""
+    def ref(m):
+        r = m.group(1)
+        try:
+            return chr(int(r[2:], 16) if r[:2] == '#x' else int(r[1:])) if r[0] == '#' else _ENT[r]
+        except ValueError:
+            return m.group(0)
+    return _REF.sub(ref, v)
+
+
+def _keep_attr_spelling(data, raw):
+    """ElementTree rewrites escapes in its own style (&apos; -> ', &#010; -> &#10;): every attribute value that was in the
+    original file keeps the original spelling, so a save only changes the bytes of what was edited."""
+    orig = {}
+    for t in _TAG.finditer(raw):
+        if t.group(0)[1] in '!?':
+            continue
+        for m in _ATTR.finditer(t.group(0)):
+            v = m.group(2)
+            if '<' in v or '&' in _REF.sub('', v):      # not valid XML as written (tolerated stray «&»): never copied back
+                continue
+            # the parser turns literal tabs/newlines in an attribute into spaces
+            orig.setdefault(_xml_unescape(re.sub(r'\r\n|[\t\n\r]', ' ', v)), set()).add(v)
+
+    def keep(m):
+        spell = orig.get(_xml_unescape(m.group(2)))
+        if not spell or m.group(2) in spell:
+            return m.group(0)
+        return m.group(1) + min(spell) + m.group(3)
+
+    def tag(t):
+        return t.group(0) if t.group(0)[1] in '!?' else _ATTR.sub(keep, t.group(0))
+    return _TAG.sub(tag, data) if orig else data
 
 
 # ---------------------------------------------------------------------------------------- almacen
+class StaleId(KeyError):
+    """Id of an element no longer in the store; a KeyError (as before) whose text is the message, not a quoted repr."""
+    def __str__(self):
+        return str(self.args[0])
+
+
 class Store:
     def __init__(self):
         self.docs = {}          # ruta absoluta -> ElementTree
@@ -180,7 +233,27 @@ class Store:
         return self.ids[el]
 
     def get(self, i):
-        return self.els[int(i)]
+        """Element of a live id. Stale ids (reverted, deleted, a document that left the store) raise StaleId."""
+        try:
+            el = self.els.get(int(i))
+        except (TypeError, ValueError):     # «?id=abc»: a clean message, not Python's «invalid literal for int()»
+            raise StaleId('id de objeto no válido: %s' % i if str(i or '').strip() else 'falta el id del objeto') from None
+        if el is None or not self.alive(el):
+            raise StaleId('ese objeto ya no existe')
+        return el
+
+    def alive(self, el):
+        """The element still hangs, link by link, from the root of a document open in the store."""
+        doc = self.docs.get(self.doc_of.get(el))
+        if doc is None:     # roots have no doc_of entry
+            return any(t.getroot() is el for t in self.docs.values())
+        root = doc.getroot()
+        while el is not root:
+            par = self.parent.get(el)
+            if par is None or not any(c is el for c in par):
+                return False
+            el = par
+        return True
 
     def touch(self, el, structural=False):
         p = self.doc_of[el]
@@ -314,7 +387,7 @@ class Store:
         for d in sorted({os.path.dirname(p) for p in paths}):
             gs = os.path.join(d, 'gamestate.xml')
             tp = os.path.join(d, 'game', 'stringTable.xml')
-            if gs not in self.docs or not os.path.exists(tp):
+            if gs not in self.docs or (tp not in self.docs and not os.path.exists(tp)):     # also a table made this session
                 continue
             known = set()
             for f in (os.path.join(GAME, 'system', 'locale', 'en', 'stringTableGame.xml'),
@@ -361,26 +434,40 @@ class Store:
         for path in sorted(paths):
             if path not in self.dirty:
                 continue
-            rel = self.backup(path, stamp)
-            raw = open(path, 'rb').read() if os.path.exists(path) else b'\r\n'     # new file: CRLF like the game's
+            try:
+                rel = self.backup(path, stamp)
+                raw = open(path, 'rb').read() if os.path.exists(path) else b'\r\n'     # new file: CRLF like the game's
+            except OSError as e:        # a file locked by another program fails in read() with no file name: name it for the message
+                e.filename = e.filename or path
+                raise
             crlf = b'\r\n' in raw[:4000]
+            bom = raw.startswith(b'\xef\xbb\xbf')
             tree = self.docs[path]
             if path in self.restructured:
                 ET.indent(tree, space='\t')
             data = ET.tostring(tree.getroot(), encoding='unicode')
-            # ElementTree drops unused xmlns declarations: the original root tag is restored
-            m_old = re.search(r'<objects?\b[^>]*>', raw.decode('utf-8', 'replace'))
+            data = _keep_attr_spelling(data, raw.decode('utf-8', 'replace'))
+            # ElementTree drops unused xmlns declarations: the original root tag (any name) is restored if it is otherwise unchanged
+            m_old = re.search(r'<(?![?!])[^>]*>', re.sub(r'<!--.*?-->', '', raw.decode('utf-8', 'replace'), flags=re.S))
             m_new = re.match(r'<[^>]*>', data)
-            if m_old and m_new and m_old.group(0).split()[0] == m_new.group(0).split()[0].rstrip('>'):
-                data = m_old.group(0) + data[m_new.end():]
+            if m_old and m_new and m_old.group(0).endswith('/>') == m_new.group(0).endswith('/>'):
+                try:
+                    root, old = tree.getroot(), m_old.group(0)
+                    old_el = ET.fromstring(old if old.endswith('/>') else old + '</%s>' % re.match(r'<([^\s/>]+)', old).group(1))
+                    same = old_el.tag == root.tag and old_el.attrib == root.attrib
+                except (ET.ParseError, AttributeError):
+                    same = False
+                if same:
+                    data = old + data[m_new.end():]
             elif not m_old and m_new and data.startswith('<objects ') and 'xmlns:xsi' not in m_new.group(0):
                 data = m_new.group(0)[:-1] + ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' + data[m_new.end():]
             if b'/>' in raw and b' />' not in raw:      # same closing as the original (scenarioInfo.xml and treaties.xml: «/>» without space)
                 data = data.replace(' />', '/>')
-            data = '<?xml version="1.0" encoding="UTF-8"?>\n' + data + '\n'
+            data = ('﻿' if bom else '') + '<?xml version="1.0" encoding="UTF-8"?>\n' + data + '\n'
             if crlf:
                 data = data.replace('\r\n', '\n').replace('\n', '\r\n')
             tmp = None
+            os.makedirs(os.path.dirname(path), exist_ok=True)      # new document in a folder not made yet (game/stringTable.xml)
             try:
                 with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='', dir=os.path.dirname(path), delete=False) as f:
                     tmp = f.name
@@ -478,8 +565,22 @@ class Scenario:
         dl = os.path.join(self.dir, 'DisplayLibraries')
         if os.path.isdir(dl):
             self.paths += [os.path.abspath(os.path.join(dl, f)) for f in sorted(os.listdir(dl)) if f.endswith('.xml')]
-        for p in self.paths:
-            store.open(p)
+        refs = set()      # files scenario.xml/game.xml point to; a malformed file outside this set is a stray note
+        for f in ('scenario.xml', 'game.xml'):
+            fp = os.path.join(self.dir, f)
+            if os.path.exists(fp):
+                refs |= {r.lower() for r in re.findall(r'"([^"]+\.xml)"', open(fp, encoding='utf-8', errors='replace').read(), re.I)}
+        refs |= {'scenario.xml', 'game.xml', 'scenarioinfo.xml'}   # the game loads these by name, nothing points to them
+        for p in list(self.paths):
+            f = os.path.basename(p)
+            try:
+                store.open(p)
+            except ValueError:
+                if f.lower() in refs or os.path.dirname(p) != os.path.abspath(self.dir):
+                    raise
+                self.paths.remove(p)          # the game never loads it, so neither do we
+                self.unused.append(f)
+                print('Aviso: %s no es un XML válido y ningún archivo del escenario lo usa; se ignora.' % f, file=sys.stderr)
         self._opts = None
         self.strings = load_strings(self.dir)
 
@@ -566,8 +667,10 @@ class Scenario:
              [('País', lambda e: P(e, 'strKey') or '(por defecto)'), ('Unidades', lambda e: str(len(objs(e))))]),
             ('models_air', 'Unit Models (air)', lambda: self.model_nodes('MKDTableCountryAliasesAir.xml'),
              [('País', lambda e: P(e, 'strKey') or '(por defecto)'), ('Unidades', lambda e: str(len(objs(e))))]),
-            ('infra', 'Infrastructure', lambda: self.all('TransportationLevel'),
-             [('Nivel', lambda e: P(e, 'nLevel')), ('Coste', lambda e: P(e, 'nCost')), ('Mantenimiento', lambda e: P(e, 'nMaintenanceCost') or '0'),
+            ('infra', 'Infrastructure', lambda: self.all('TransportationLevel') + self.all('FortificationLevel') + self.all('AgricultureLevel'),
+             [('Tipo', lambda e: {'TransportationLevel': 'Transporte', 'FortificationLevel': 'Fortificación', 'AgricultureLevel': 'Agricultura'}[e.get('type')]),
+              ('Nivel', lambda e: P(e, 'nLevel')), ('Coste', lambda e: P(e, 'nCost') or P(e, 'nCostPerMPU')),
+              ('Mantenimiento', lambda e: P(e, 'nMaintenanceCost') or P(e, 'nMaintenanceCostPerMPU') or '0'),
               ('Archivo', lambda e: os.path.basename(self.s.doc_of[e]))]),
             ('units', 'Unit Templates', lambda: self.all('UnitTemplate'),
              [('Nombre', lambda e: P(e, 'strName')), ('Tipo', lambda e: (P(e, 'eType') or '').replace('UNIT_TYPE_', ''))]),
@@ -733,6 +836,16 @@ class Scenario:
         return ''
 
     # ---------------------------------------------------------------- editing with rules
+    def docked_follow(self, city, old, new):
+        """Fleets docked in a city (strRegion + strCity) follow it to its new region: the game deletes a fleet whose
+        strCity is not a city of its strRegion."""
+        notes = []
+        for g in self.all('Fleet'):
+            if prop(g, 'strCity') == city and prop(g, 'strRegion') == old:
+                self.s.set_prop(g, 'strRegion', new)
+                notes.append('flota %s (%s) sigue a su puerto: pasa de %s a %s' % (prop(g, 'strName'), prop(g, 'strOwner'), old, new))
+        return notes
+
     def update(self, i, values, move_children=True):
         """values: {property: value}; '__region' moves a city/producer to another region."""
         el = self.s.get(i)
@@ -743,6 +856,11 @@ class Scenario:
         move_point = values.pop('__movepoint', None)      # '1': also bring the point (vecPosition) inside the region
         if move_point and not new_region and t in ('City', 'Producer'):
             new_region = prop(self.s.parent.get(el), 'strName')
+        if t == 'Scenario' and 'nTurnDuration' in values:          # 0 crashes the game while it creates the match (divide by zero)
+            v = str(values['nTurnDuration'] if values['nTurnDuration'] is not None else '').strip()
+            if not re.fullmatch(r'\d+', v) or int(v) < 1:
+                raise ValueError(M_TURN)
+            values['nTurnDuration'] = str(int(v))
         if t == 'DipRelInitialValue' and 'nValue' in values:      # before changing anything: 0 (terrible) to 1000 (excellent)
             v = str(values['nValue']).strip()
             if not re.fullmatch(r'-?\d+', v) or not (DIP_MIN <= int(v) <= DIP_MAX):
@@ -789,12 +907,15 @@ class Scenario:
                 self.s.set_prop(el, 'vecPosition', scenario_layers._vec(x, y))
                 notes.append('punto movido dentro de %s (%.3f, %.3f)' % (new_region, x, y))
             if reg is not self.s.parent[el]:
+                old_region = prop(self.s.parent[el], 'strName')
                 self.s.detach(el)
                 self.s.attach(el, reg, path=self.s.doc_of[reg])
                 if prop(reg, 'strOwner'):         # a sea region has no owner: the city keeps its own
                     self.s.set_prop(el, 'strOwner', prop(reg, 'strOwner'))
                     self.s.set_prop(el, 'strController', prop(reg, 'strController'))
                 notes.append('movida a la región %s (%s)' % (new_region, os.path.basename(self.s.doc_of[reg])))
+                if t == 'City':
+                    notes += self.docked_follow(prop(el, 'strName'), old_region, new_region)
         # initial diplomatic relation: the A→B figure is copied to B→A (in the other country's player*.xml) so they match
         if t == 'DipRelInitialValue' and 'nValue' in values:
             import scenario_layers
@@ -1070,6 +1191,32 @@ class Scenario:
             for n, k in names.items():
                 if k > 1:
                     issues.append(('error', '%s repetido: %s (%d veces)' % (label, n, k), next(self.s.eid(e) for e in self.all(typ) if P(e, 'strName') == n)))
+        # a region level at or above the list length: «CRegion::GetTransportationLevelObject - Couldn't find transporation level»
+        for kind, key in (('TransportationLevel', 'nTransInfrastructure'), ('FortificationLevel', 'nFortification'), ('AgricultureLevel', 'nAgriculture')):
+            n = len(self.all(kind))
+            for r in self.regions(sea=False) if n else []:
+                v = num(r, key)
+                if v is not None and v >= n:
+                    issues.append(('error', 'Región %s: %s = %d, pero el escenario solo tiene %d niveles (0-%d); el juego no encuentra ese nivel'
+                                   % (P(r, 'strName'), LABELS[key], v, n, n - 1), self.s.eid(r)))
+        for e in self.all('Scenario', lambda f: f == 'scenario.xml'):
+            raw, d = P(e, 'nTurnDuration'), num(e, 'nTurnDuration')
+            if raw is not None and (d is None and not raw.strip() or d is not None and d < 1):
+                issues.append(('error', M_TURN, self.s.eid(e)))
+            elif d is not None and d > 2:
+                issues.append(('aviso', 'Duración del turno %d semanas: solo se ha probado hasta 2 (el juego original usa 1); los turnos serán más lentos' % d, self.s.eid(e)))
+        # starting AI lists that disagree with the stance (AICharElementList); in game a stance change swaps them by itself
+        allowed = defaultdict(set)
+        for e in self.all('AICharElement'):
+            if P(e, 'strElementName') and P(e, 'strTarget'):
+                allowed[P(e, 'strTarget'), P(e, 'ePosition')].add(P(e, 'strElementName'))
+        for pd in self.all('MEPlayerData'):
+            pos = P(pd, 'eInternationalPosition')
+            for target, key in (('DipRelProcListName', 'strDipRelProcListName'), ('AITreatyEvalListName', 'strAITreatyEvalListName')):
+                ok, v = allowed.get((target, pos)), P(pd, key)
+                if ok and v and v not in ok:
+                    issues.append(('aviso', 'Jugador %s: %s = %s no corresponde a la posición %s (esperado: %s)'
+                                   % (P(pd, 'strOwner'), LABELS[key], v, (pos or '').replace('PLAYER_INTERNATIONAL_POSITION__', ''), ', '.join(sorted(ok))), self.s.eid(pd)))
         import scenario_events      # regions named by events that the regionpack removed or split
         return [dict({'level': x[0], 'msg': x[1], 'id': x[2]}, **({'fix': x[3]} if len(x) > 3 else {})) for x in issues]             + scenario_events.event_region_issues(self) + scenario_events.event_surrender_issues(self) + __import__('tech_units').issues(self) + self.load_errors()
 
@@ -1239,7 +1386,7 @@ def create_war_event(scen, attacker, target, date, pct=80):
             raise ValueError('no existe el país «%s»' % c)
     if not re.match(r'^\d{2}/\d{2}/\d{4}$', date):
         raise ValueError('fecha no válida (MM/DD/AAAA)')
-    label = 'MOD_%sWarOn%s_%s' % (re.sub(r'\W', '', attacker), re.sub(r'\W', '', target), date.replace('/', ''))
+    label = 'MOD_%sWarOn%s_%s' % (_ev()._a(attacker), _ev()._a(target), date.replace('/', ''))
     return _ev().create_decision(scen, attacker, '%s declares war on %s' % (attacker, target), '',
                                  [{'title': 'Declare war', 'desc': '', 'effects': [{'type': 'war', 'from': attacker, 'to': target}]}],
                                  {'date': date}, int(pct), label=label)
@@ -1309,7 +1456,7 @@ def create_embargo_event(scen, origin, target, turn=1):
     path, notes = _events_doc(scen)
     shared = next(o for o in st.docs[path].getroot().iter('object') if o.get('type') == 'MESharedData')
     turn = max(0, _ev()._int(turn, 'el turno'))
-    label = _ev()._unique_label(scen, 'MOD_%sEmbargo%s_T%d' % (re.sub(r'\W', '', origin), re.sub(r'\W', '', target), turn))
+    label = _ev()._unique_label(scen, 'MOD_%sEmbargo%s_T%d' % (_ev()._a(origin), _ev()._a(target), turn))
     x = _ev()._x
     ev = ET.fromstring(EMBARGO_EVENT.format(label=label, org=x(origin), tgt=x(target), turn=turn, until=turn + 1))
     st.attach(ev, shared, path=path)
@@ -1362,6 +1509,12 @@ def region_sid(name):
     return 'SID.Game.Region.Name.' + re.sub(r'[^A-Za-z0-9]', '', base)
 
 
+def default_region_sid(name):
+    """ID the game looks up for a region without sidName: each word capitalized, then letters and digits only
+    (Gulf of St. Lawrence -> SID.Game.Region.Name.GulfOfStLawrence; matches all 852 such regions of Tutorial)."""
+    return region_sid(re.sub(r'(^|\s)(\S)', lambda m: m.group(1) + m.group(2).upper(), name))
+
+
 def parse_vec(v):
     try:
         x, y = [float(a) for a in (v or '').strip('[] ').split(',')[:2]]
@@ -1387,27 +1540,6 @@ def scenarios_using(pack):
     return out
 
 
-def _scen_doc(scen, rel, template):
-    """Opens (or creates with 'template') an auxiliary scenario XML and includes it in its paths."""
-    path = os.path.abspath(os.path.join(scen.dir, rel))
-    if not os.path.exists(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'w', encoding='utf-8', newline='') as f:
-            f.write(template)
-    scen.s.open(path)
-    if path not in scen.paths:
-        scen.paths.append(path)
-    return path
-
-
-def _add_child(st, par, el, path):
-    par.append(el)
-    st.parent[el] = par
-    st.doc_of[el] = path
-    st.dirty.add(path)
-    st.restructured.add(path)
-
-
 def spaced_name(name):
     """Visible text for a region name written without spaces (MH2 / WorldMoreRegions names such as «BayOfBangkok»):
     «Bay of Bangkok». Names that already have spaces, or no inner capitals, are returned unchanged."""
@@ -1418,42 +1550,43 @@ def spaced_name(name):
 
 
 def set_region_string(scen, sid, text):
-    """SID text in <escenario>/game/stringTable.xml (creates it and registers it in game/namespace.xml if missing)."""
+    """SID text in <escenario>/game/stringTable.xml (creates it and registers it in game/namespace.xml if missing).
+    Through the Store like scenario_layers.set_string: nothing is written until «Guardar»; «Revertir» undoes it."""
+    import scenario_layers
     st = scen.s
-    notes = []
-    created = not os.path.exists(os.path.join(scen.dir, 'game', 'stringTable.xml'))
-    path = _scen_doc(scen, os.path.join('game', 'stringTable.xml'),
-                     '<?xml version="1.0" encoding="UTF-8"?>\r\n<stringTable existence="optional">\r\n</stringTable>\r\n')
-    root = st.docs[path].getroot()
-    cur = next((s for s in root.iter('string') if s.get('id') == sid), None)
-    if cur is None:
-        _add_child(st, root, ET.Element('string', {'id': sid, 'value': text}), path)
-        notes.append('texto %s = %s' % (sid, text))
-    elif cur.get('value') != text:
-        cur.set('value', text)
-        st.dirty.add(path)
+    game = os.path.abspath(os.path.join(scen.dir, 'game'))
+    tp, ns = os.path.join(game, 'stringTable.xml'), os.path.join(game, 'namespace.xml')
+    created = tp not in st.docs and not os.path.exists(tp)
+    listed = (ns in st.docs or os.path.exists(ns)) and st.open(ns).getroot().find('stringTable') is not None
+    added = scenario_layers.put_string(scen, sid, text)[1]
+    notes = ['texto %s = %s' % (sid, text)] if added else []
     if created:
         notes.append('creado game/stringTable.xml')
-    if os.path.exists(os.path.join(scen.dir, 'game', 'namespace.xml')):
-        npath = _scen_doc(scen, os.path.join('game', 'namespace.xml'), '')
-        nroot = st.docs[npath].getroot()
-        if not any(e.get('filename') == 'stringTable.xml' for e in nroot.iter('stringTable')):
-            _add_child(st, nroot, ET.Element('stringTable', {'filename': 'stringTable.xml'}), npath)
-            notes.append('registrado stringTable.xml en game/namespace.xml')
-    scen.strings[sid] = text
+    if not listed:
+        notes.append('registrado stringTable.xml en game/namespace.xml')
     return notes
 
 
 def _region_refs(scen, name):
-    """References by name to a region: strRegions properties and NameRegionRefPair objects."""
-    props, pairs = [], []
+    """References by name to a region: strRegions properties and NameRegionRefPair objects, plus a warning for those
+    in shared ScenarioDefaults files (other scenarios use them: they are never changed)."""
+    props, pairs, shared = [], [], 0
+    ext = set(getattr(scen, 'external', []))
     for p in scen.paths:
         for el in scen.s.docs[p].getroot().iter():
             if el.tag == 'property' and el.get('name') == 'strRegions' and el.get('value') == name:
-                props.append(el)
+                hit = props
             elif el.tag == 'object' and el.get('type') == 'NameRegionRefPair' and prop(el, 'strRegion') == name:
-                pairs.append(el)
-    return props, pairs
+                hit = pairs
+            else:
+                continue
+            if p in ext:
+                shared += 1
+            else:
+                hit.append(el)
+    warn = ['AVISO: %d listas de regiones con %s están en archivos compartidos de ScenarioDefaults y no se cambian '
+            '(los usan otros escenarios; guarda como escenario nuevo para tener tu propia copia)' % (shared, name)] if shared else []
+    return props, pairs, warn
 
 
 def add_new_region(scen, name, mother=None, fraction=None, owner=None, terrain=None, goes_to_new=None, population=None, text=None):
@@ -1504,7 +1637,8 @@ def add_new_region(scen, name, mother=None, fraction=None, owner=None, terrain=N
                     if prop(g, 'strRegion') == mother and xy and goes_to_new(*xy):
                         st.set_prop(g, 'strRegion', name)
                         notes.append('%s %s (%s) pasa a %s' % (t, prop(g, 'strName'), prop(g, 'strOwner'), name))
-        props, pairs = _region_refs(scen, mother)
+        props, pairs, warn = _region_refs(scen, mother)
+        notes += warn
         for p in props:
             par = st.parent[p]
             el = ET.Element('property', {'name': 'strRegions', 'value': name})
@@ -1549,7 +1683,8 @@ def add_new_region(scen, name, mother=None, fraction=None, owner=None, terrain=N
             idx = next((k for k, x in enumerate(kids) if x.tag == 'object'), len(kids))
         st.attach(new, c, path=st.doc_of[c], index=idx)
         notes.append('%s: %s, %s hab.' % (name, terrain or 'Plains', int(population or 0)))
-        hc = [h for h in scen.all('HistoricCountry') if prop(h, 'strCountry') == owner]
+        ext = set(getattr(scen, 'external', []))      # shared ScenarioDefaults data: not touched (used by other scenarios)
+        hc = [h for h in scen.all('HistoricCountry') if prop(h, 'strCountry') == owner and st.doc_of.get(h) not in ext]
         for h in hc:
             pair = ET.Element('object', {'type': 'NameRegionRefPair', 'name': 'objNameRegionRefPairs'})
             ET.SubElement(pair, 'property', {'name': 'strRegion', 'value': name})
@@ -1600,7 +1735,7 @@ def remove_new_region(scen, name, mother=None, fractions=None):
             for g in scen.all(t):
                 if prop(g, 'strRegion') == name:
                     st.set_prop(g, 'strRegion', mother)
-    props, pairs = _region_refs(scen, name)
+    props, pairs, warn = _region_refs(scen, name)
     for p in props:
         par = st.parent[p]
         par.remove(p)
@@ -1609,7 +1744,7 @@ def remove_new_region(scen, name, mother=None, fractions=None):
         st.remove(p)
     st.remove(el)
     scen._opts = None
-    return ['%s quitada del escenario%s' % (name, ' (todo vuelve a %s)' % mother if dst is not None else '')]
+    return ['%s quitada del escenario%s' % (name, ' (todo vuelve a %s)' % mother if dst is not None else '')] + warn
 
 
 
@@ -1672,7 +1807,7 @@ def create_protection_event(scen, protector, protected, aggressor, action='war',
     st = scen.s
     path, notes = _events_doc(scen)
     shared = next(o for o in st.docs[path].getroot().iter('object') if o.get('type') == 'MESharedData')
-    w = lambda x: re.sub(r'\W', '', x)
+    w = _ev()._a      # ASCII labels: console.exe cannot type other characters
     label = _ev()._unique_label(scen, 'MOD_%sProtects%sFrom%s_%s' % (w(protector), w(protected), w(aggressor), action))
     ev = ET.fromstring(PROTECT_EVENT.format(label=label, prot=x(protector), pro=x(protected), agg=x(aggressor), pct=pct, extra=extra,
                                             effect_label=x(eff), action=act))

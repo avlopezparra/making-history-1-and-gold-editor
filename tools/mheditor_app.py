@@ -6,6 +6,7 @@ Packaged with PyInstaller as MHEditor.exe (see build_exe.py).
 
 Data (projects, backups, logs): the making-history folder (MH_ROOT). With the .exe it is looked for next to it or in the
 parent folder; if none, Documentos\\MHEditor is used.
+Flags: --puerto N, --no-abrir (server only, no window), --mcp; see --help.
 """
 import os
 import socket
@@ -23,11 +24,16 @@ def data_root():
     if getattr(sys, 'frozen', False):
         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
         try:      # mh_root.txt (build_exe.py --dist): the exe lives on another disk than its data
-            p = open(os.path.join(exe_dir, 'mh_root.txt'), encoding='utf-8').read().strip()
+            # Notepad saves UTF-8 with a BOM; PowerShell 5 «>» / Out-File save UTF-16
+            raw = open(os.path.join(exe_dir, 'mh_root.txt'), 'rb').read()
+            p = raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8-sig').strip()
             if os.path.isdir(p):
                 return p
+            sys.stderr and sys.stderr.write('mh_root.txt: %r no es una carpeta; se ignora\n' % p)
         except OSError:
             pass
+        except ValueError:
+            sys.stderr and sys.stderr.write('mh_root.txt: no se puede leer (guárdalo como UTF-8); se ignora\n')
         for cand in (exe_dir, os.path.dirname(exe_dir)):
             if any(os.path.exists(os.path.join(cand, x)) for x in ('editor_proyecto', 'backup', 'ultimo_regionpack.json')):
                 return cand
@@ -41,6 +47,32 @@ def server_up(port):
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex(('127.0.0.1', port)) == 0
+
+
+def is_mheditor(port):
+    """Does the program on the port answer like an MHEditor server (/api/game)?"""
+    import json
+    import urllib.request
+    try:
+        # no proxy: HTTP_PROXY / the Windows system proxy would answer for 127.0.0.1 instead of the local server
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with op.open('http://127.0.0.1:%d/api/game' % port, timeout=5) as r:
+            return 'games' in json.loads(r.read())
+    except Exception:
+        return False
+
+
+def port_taken_by_other(port):
+    """The port is held by something that is not MHEditor: say so (stderr, or a dialog in the windowed exe)."""
+    if not server_up(port) or is_mheditor(port):
+        return False
+    msg = 'El puerto %d está ocupado por otro programa que no es MHEditor: ciérralo o usa --puerto N.' % port
+    if sys.stderr:
+        sys.stderr.write(msg + '\n')
+    else:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, msg, TITLE, 0x10)
+    return True
 
 
 def run_server(port):
@@ -86,14 +118,29 @@ def main():
     if '--mcp' in sys.argv:     # MCP server on stdin/stdout for AI clients (mh_mcp.py), no window
         import mh_mcp
         return mh_mcp.main(sys.argv[sys.argv.index('--mcp') + 1:])
+    import argparse
+    ap = argparse.ArgumentParser(prog='MHEditor.exe', description=TITLE,
+                                 epilog='--mcp [...]: servidor MCP por stdin/stdout para clientes de IA (sin ventana).')
+    ap.add_argument('--puerto', type=int, default=PORT, help='puerto del servidor (por defecto MH_PORT o 8765)')
+    ap.add_argument('--no-abrir', action='store_true', help='solo el servidor, sin ventana (pruebas; ciérralo con Ctrl+C)')
+    if sys.stdout is None and {'-h', '--help'} & set(sys.argv[1:]):   # windowed exe: no console to print to
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, ap.format_help(), TITLE, 0x40)
+        return
+    a = ap.parse_known_args()[0]   # unknown arguments were always ignored
+    port = a.puerto
+    if port_taken_by_other(port):
+        sys.exit(1)
+    if a.no_abrir:      # headless: the server in the foreground (it says itself if the port is taken)
+        return run_server(port)
     import webview
-    if not server_up(PORT):
-        threading.Thread(target=run_server, args=(PORT,), daemon=True).start()
+    if not server_up(port):
+        threading.Thread(target=run_server, args=(port,), daemon=True).start()
         for _ in range(240):          # loading the map takes a few seconds
-            if server_up(PORT):
+            if server_up(port):
                 break
             time.sleep(0.25)
-    base = 'http://localhost:%d' % PORT
+    base = 'http://localhost:%d' % port
     webview.settings['ALLOW_DOWNLOADS'] = True        # export GeoJSON, background images, PNG…
     try:        # own identity in the taskbar: without this Windows may show a cached generic icon
         import ctypes

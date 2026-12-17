@@ -73,6 +73,23 @@ def load_renames(map_dir):
     return out
 
 
+def _rename_in_log(cl, old, new):
+    """A region rename reaches every changelog record that names it (new regions, transfers, transfer areas and the
+    cities each save moved), so undo/redo and «Adecuar» still find the region by its current name."""
+    for e in cl:
+        for x in e.get('regiones_nuevas', []):
+            if x.get('nombre') == old:
+                x['nombre'] = new
+        for t in e.get('traspasos', []):
+            for k in ('de', 'a'):
+                if t.get(k) == old:
+                    t[k] = new
+        for t in [*e.get('transfer_areas', []), *(m for v in (e.get('rehomed') or {}).values() for m in v)]:
+            for k in ('from', 'to'):
+                if t.get(k) == old:
+                    t[k] = new
+
+
 def f32(x):
     return struct.unpack('<f', struct.pack('<f', x))[0]
 
@@ -358,10 +375,7 @@ class Project:
                     t = t[:k].rstrip(' \t') + block + '\t' + t[k:]
             open(mp, 'w', encoding='utf-8', newline='').write(t)
             cl = self.changelog()
-            for e in cl:
-                for x in e.get('regiones_nuevas', []):
-                    if x.get('nombre') == old:
-                        x['nombre'] = new
+            _rename_in_log(cl, old, new)
             cl.append({'fecha': time.strftime('%Y-%m-%d %H:%M:%S'), 'regionpack': self.pack, 'instalado': False,
                        'operaciones': ['renombrar'], 'renombradas': [{'de': old, 'a': new, 'texto': text or new, 'interno': raw}]})
             changelog_keys.dump(cl, self.changelog_path())
@@ -992,6 +1006,7 @@ class Project:
                 return res
 
             report = {'errors': [], 'warnings': [], 'transfers': []}
+            self.last_transfer_areas = []      # [(from, to, polygon)] of this save: only what lies inside them changes region in the scenarios
             # region indices that no longer exist (the map changed underneath: another window, «Volver»…): before, IndexError as «internal error»
             ids = [a.get(k) for a in payload.get('assigns') or [] for k in ('region', 'from', 'into')] + list(payload.get('modified') or {})
             gone = sorted({str(v) for v in ids if v is not None and not (str(v).isdigit() and int(v) < len(R))})
@@ -1261,6 +1276,8 @@ class Project:
             for p, s, d in transfers:
                 report['transfers'].append({'from': R[s].name if s is not None else '(hueco)',
                                             'to': R[d].name if d is not None else '(hueco)', 'area': p.area})
+                if s is not None and d is not None:
+                    self.last_transfer_areas.append((self.rname(s), self.rname(d), p))
             new_pairs = []
             changes = {'erase': [], 'paint': [], 'islands': []}
             touched = sorted({x for _, s, d in transfers for x in (s, d) if x is not None})
@@ -1732,7 +1749,8 @@ class Project:
                 for i, _a, _s in touch:
                     if i not in meshes:
                         meshes[i] = new_region.mesh_polygon(self.m, i)
-                if gp.difference(unary_union([meshes[i] for i, _a, _s in touch if meshes[i] is not None])).area < 1e-8:
+                # each mesh clipped to the gap first: unioning whole meshes per gap took over half an hour with a big new region
+                if gp.difference(unary_union([meshes[i].intersection(ring) for i, _a, _s in touch if meshes[i] is not None])).area < 1e-8:
                     continue
                 landt = [t for t in touch if not t[2]]
                 best = max(landt or touch, key=lambda t: t[1])
@@ -2177,6 +2195,44 @@ class Project:
         d = self._redo_dir()
         return os.path.isdir(d) and any(x.isdigit() for x in os.listdir(d))
 
+    # changelog entries whose change lives in map.xml / the scenarios, outside the «Volver» snapshots: undo/redo keep them
+    META_OPS = {'renombrar', 'textos', 'canal', 'vinculo'}
+
+    def _keep_meta(self, log_before):
+        """After loading a snapshot: renames, visible names, canals and links stay in map.xml and the scenarios, so their
+        changelog entries stay too (before, «Volver» after a rename dropped them and «Adecuar» could no longer carry them)."""
+        cl = self.changelog()
+        extra = [e for e in log_before if e.get('operaciones') and set(e['operaciones']) <= self.META_OPS and e not in cl]
+        if not extra:
+            return
+        for e in extra:
+            for r in e.get('renombradas', []):
+                _rename_in_log(cl, r.get('de'), r['a'])
+        changelog_keys.dump(cl + extra, self.changelog_path())
+
+    @staticmethod
+    def _transfers_between(a, b):
+        """'traspasos' of the changelog entries in a and not in b (the save that undo/redo takes away or brings back)."""
+        return [t for e in a if e not in b for t in e.get('traspasos', [])]
+
+    @staticmethod
+    def _rehomed_between(a, b):
+        """{scenario: [moves]} recorded by note_rehomed in the changelog entries in a and not in b."""
+        out = {}
+        for e in a:
+            if e not in b:
+                for k, v in (e.get('rehomed') or {}).items():
+                    out.setdefault(k, []).extend(v)
+        return out
+
+    def note_rehomed(self, moves):
+        """Records in the last save the cities/resources its border change moved ({scenario: [moves]}), so «Volver»
+        puts back exactly those and «Rehacer» moves them again."""
+        cl = self.changelog()
+        if moves and cl:
+            cl[-1]['rehomed'] = moves
+            changelog_keys.dump(cl, self.changelog_path())
+
     def redo(self, log=print):
         """Redoes the last save undone with «Volver»."""
         with self.lock:
@@ -2185,14 +2241,26 @@ class Project:
             if not snaps:
                 return {'ok': False, 'msg': 'no hay nada que rehacer'}
             src = os.path.join(d, snaps[-1])
-            before = {g.name for g in self.m['regions']}
+            before = {g.name: g.index for g in self.m['regions']}
+            shown_before = {n: self.renames.get(n, n) for n in before}
+            n = len([x for x in os.listdir(self.history) if x.isdigit()]) + 1     # the snapshot number undo reported for this save
+            log_before = self.changelog()
             self.snapshot(log, keep_redo=True)
             self._load_state(src)
             shutil.rmtree(src)
+            self._keep_meta(log_before)
             self.reload()
-            added = [g.name for g in self.m['regions'] if g.name not in before]
-            news = [x for e in self.changelog() for x in e.get('regiones_nuevas', []) if x.get('nombre') in added]
-            return {'ok': True, 'msg': 'rehecho el guardado %s' % snaps[-1], 'added_regions': news}
+            # shown names: the changelog's regiones_nuevas carry renames made after that save (as undo compares)
+            added = [self.rname(g.index) for g in self.m['regions'] if g.name not in before]
+            cl = self.changelog()
+            news = [x for e in cl for x in e.get('regiones_nuevas', []) if x.get('nombre') in added]
+            after = {g.name for g in self.m['regions']}
+            gone = {x['nombre']: x for e in cl for x in e.get('regiones_eliminadas', [])}
+            # regions the redone save deleted: they leave the scenarios again (before, only the map lost them)
+            deleted = [{'index': before[r], 'raw': r, 'name': shown_before[r], 'into': (gone.get(shown_before[r]) or {}).get('absorbida_por'),
+                        'sea': (gone.get(shown_before[r]) or {}).get('mar')} for r in before if r not in after]
+            return {'ok': True, 'msg': 'rehecho el guardado %03d' % n, 'added_regions': news, 'deleted': deleted,
+                    'traspasos': self._transfers_between(cl, log_before), 'rehomed': self._rehomed_between(cl, log_before)}
 
     def undo(self):
         with self.lock:
@@ -2201,6 +2269,7 @@ class Project:
                 return {'ok': False, 'msg': 'no hay nada que deshacer'}
             d = os.path.join(self.history, snaps[-1])
             before = {g.name: g.index for g in self.m['regions']}
+            shown_before = {n: self.renames.get(n, n) for n in before}    # changelog entries use the renamed (scenario) name
             # the current state is saved to be able to «Rehacer»
             rd = self._redo_dir()
             os.makedirs(rd, exist_ok=True)
@@ -2209,33 +2278,43 @@ class Project:
             log_before = self.changelog()
             self._load_state(d)
             shutil.rmtree(d)
+            self._keep_meta(log_before)
             self.reload()
             after = {g.name for g in self.m['regions']}
-            gone = [n for n in before if n not in after]
+            gone = [shown_before[n] for n in before if n not in after]
             info = {x['nombre']: x for e in log_before for x in e.get('regiones_nuevas', [])}
             deleted = {x['nombre']: x for e in log_before for x in e.get('regiones_eliminadas', [])}
-            back = [g.name for g in self.m['regions'] if g.name not in before]
+            back = [self.rname(g.index) for g in self.m['regions'] if g.name not in before]
             return {'ok': True, 'msg': 'restaurada la instantanea %s' % snaps[-1],
                     'removed_regions': [{'nombre': n, 'madre': info.get(n, {}).get('madre'), 'poblacion': info.get(n, {}).get('poblacion'),
                                          'madres': list((info.get(n, {}).get('madres') or {}).keys())} for n in gone],
-                    'restored_regions': [{'nombre': self.rname(next(g.index for g in self.m['regions'] if g.name == n)),
-                                          'madre': (deleted.get(n) or {}).get('absorbida_por'), 'mar': (deleted.get(n) or {}).get('mar'),
-                                          'poblacion_por_escenario': (deleted.get(n) or {}).get('poblacion_por_escenario')}
-                                         for n in back]}
+                    'restored_regions': [{'nombre': n, 'madre': (deleted.get(n) or {}).get('absorbida_por'), 'mar': (deleted.get(n) or {}).get('mar'),
+                                          'poblacion_por_escenario': (deleted.get(n) or {}).get('poblacion_por_escenario'),
+                                          'texto_por_escenario': (deleted.get(n) or {}).get('texto_por_escenario'),
+                                          'atributos_por_escenario': (deleted.get(n) or {}).get('atributos_por_escenario')}
+                                         for n in back],
+                    'traspasos': self._transfers_between(log_before, self.changelog()),
+                    'rehomed': self._rehomed_between(log_before, self.changelog())}
 
     # ------------------------------------------------------------------ regionpack changelog
     def changelog_path(self):
         return os.path.join(self.dir, 'changelog.json')
 
-    def note_deleted_population(self, pops):
-        """Records in the last save the population each deleted region had in each scenario (for exact undo)."""
-        if not pops:
+    def note_deleted_population(self, pops, texts=None, attrs=None):
+        """Records in the last save the population each deleted region had in each scenario, its visible name
+        ({scenario: [sidName, text]}) and its owner, controller, terrain, culture (and lost cities), for exact undo."""
+        texts, attrs = texts or {}, attrs or {}
+        if not pops and not texts and not attrs:
             return
         cl = self.changelog()
         if cl:
             for x in cl[-1].get('regiones_eliminadas', []):
                 if x['nombre'] in pops:
                     x['poblacion_por_escenario'] = pops[x['nombre']]
+                if x['nombre'] in texts:
+                    x['texto_por_escenario'] = texts[x['nombre']]
+                if x['nombre'] in attrs:
+                    x['atributos_por_escenario'] = attrs[x['nombre']]
             changelog_keys.dump(cl, self.changelog_path())
 
     def _finish_deletions(self, deleted, log=print):
@@ -2366,6 +2445,8 @@ class Project:
                                       'pais_por_escenario': {scen: c['owner']} if scen and c.get('owner') else None,
                                       'controlador_por_escenario': {scen: c['controller']} if scen and c.get('owner') and c.get('controller') else None}
                                      for c in report.get('new_regions', [])]}
+        if getattr(self, 'last_transfer_areas', None):     # exact areas (shown names): «Adecuar» moves only what lies inside them
+            entry['transfer_areas'] = [{'from': a, 'to': b, 'polygon': p.wkt} for a, b, p in self.last_transfer_areas]
         log = self.changelog()
         log.append(entry)
         changelog_keys.dump(log, self.changelog_path())
@@ -2373,7 +2454,8 @@ class Project:
     # ------------------------------------------------------------------ regionpacks
     @staticmethod
     def packs():
-        return sorted(d for d in os.listdir(MAPS) if os.path.exists(os.path.join(MAPS, d, 'xml', 'regions.bin')))
+        # '<name>.parcial': a regionpack port that was interrupted (port_regionpack), not a regionpack
+        return sorted(d for d in os.listdir(MAPS) if not d.endswith('.parcial') and os.path.exists(os.path.join(MAPS, d, 'xml', 'regions.bin')))
 
     @staticmethod
     def pack_users():

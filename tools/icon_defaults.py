@@ -10,9 +10,13 @@ import re
 import shutil
 import time
 
-from scenario_core import GAME
+import scenario_core as sc     # sc.GAME read at call time: gamepaths.select() rebinds it (MH1 / Gold)
 
-UI = os.path.join(GAME, 'Modern Europe', 'system', 'UI')
+
+def _ui():
+    return os.path.join(sc.GAME, 'Modern Europe', 'system', 'UI')
+
+
 SIZES = ('6464', '4646', '3636', '2626')
 UNIT_DIR = '/../Modern Europe/system/ui/art/2D/global/unit-template-icons/'
 RES_DIR = '/../Modern Europe/system/ui/art/2D/MediaPack/Research/'
@@ -75,17 +79,19 @@ def _exists(scen, path):
     if p.startswith('/../'):
         rel = p[4:]
         low = rel.lower()
-        cands = [os.path.join(GAME, rel)]
+        cands = [os.path.join(sc.GAME, rel)]
         if low.startswith('modern europe/system/ui/'):
             cands.insert(0, os.path.join(scen, 'ui', rel[len('modern europe/system/ui/'):]))
     else:
-        cands = [os.path.normpath(os.path.join(scen, 'ui', p.lstrip('/')))]
+        q = p.lstrip('/')
+        cands = [os.path.normpath(os.path.join(scen, 'ui', q)), os.path.normpath(os.path.join(_ui(), q))]
     return any(os.path.isfile(c) for c in cands)
 
 
 def _tables(scen):
     own = os.path.join(scen, 'ui', 'UnitTemplateIconTable.xml'), os.path.join(scen, 'ui', 'MediaPack.xml')
-    van = os.path.join(UI, 'UnitTemplateIconTable.xml'), os.path.join(UI, 'MediaPack.xml')
+    ui = _ui()
+    van = os.path.join(ui, 'UnitTemplateIconTable.xml'), os.path.join(ui, 'MediaPack.xml')
     return [o if os.path.exists(o) else v for o, v in zip(own, van)], van
 
 
@@ -122,7 +128,7 @@ def _templates(scen):
 def _research_icons(scen):
     f = os.path.join(scen, 'sharedDataResearch.xml')
     if not os.path.exists(f):
-        f = os.path.join(GAME, 'Modern Europe', 'system', 'ScenarioDefaults', 'sharedDataResearch.xml')
+        f = os.path.join(sc.GAME, 'Modern Europe', 'system', 'ScenarioDefaults', 'sharedDataResearch.xml')
     return list(dict.fromkeys(re.findall(r'strIconName" value="([^"]*)"', _read(f)))) if os.path.exists(f) else []
 
 

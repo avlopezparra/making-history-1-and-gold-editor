@@ -13,14 +13,15 @@
   #bar .title { font-weight:600; margin-right:8px; }
   #bar a { color:#93c5fd; }
   #bar select { background:#24252a; color:var(--barink); border:1px solid #3a3b42; border-radius:6px; padding:4px 10px; }
+  #scen { max-width:calc(100vw - 24px); }   /* a long scenario name must not make the page wider than a phone screen */
   #tabs { display:flex; gap:2px; padding:6px 10px 0; background:var(--panel); border-bottom:1px solid var(--line); }
   #tabs button { border:1px solid var(--line); border-bottom:0; background:var(--bg); border-radius:6px 6px 0 0; padding:5px 12px; cursor:pointer; }
   #tabs button.on { background:var(--panel); font-weight:600; position:relative; top:1px; }
   button, select, input, textarea { font:inherit; color:var(--ink); }
   .page { display:none; padding:12px 16px; }
   .page.on { display:block; }
-  .cols { display:grid; grid-template-columns:minmax(280px, 340px) 1fr; gap:14px; align-items:start; }
-  @media (max-width: 860px) { .cols { grid-template-columns:1fr; } }
+  .cols { display:grid; grid-template-columns:minmax(280px, 340px) minmax(0, 1fr); gap:14px; align-items:start; }
+  @media (max-width: 860px) { .cols { grid-template-columns:minmax(0, 1fr); } }   /* 1fr would grow to the canvas width */
   .sec { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:0 0 10px; background:var(--panel); }
   .sec h3 { margin:0 0 6px; font-size:13.5px; }
   .muted { color:var(--muted); font-size:12.5px; }
@@ -401,7 +402,7 @@ function fstate() {
   const n = $('#fcountry').value.trim();
   if (!n) { $('#fstate').textContent = ''; return; }
   const has = C.folders.includes(n), pl = C.players.includes(n);
-  $('#fstate').innerHTML = (has ? '<span style="color:var(--warn)">La carpeta ya existe: se reemplazan sus archivos (con copia).</span>' : 'Carpeta nueva.') +
+  $('#fstate').innerHTML = (has ? '<span style="color:var(--warn)">La carpeta ya existe: se reemplazan sus archivos.</span>' : 'Carpeta nueva.') +
     (pl ? '' : ' <span class="muted">No hay player' + esc(n) + '.xml en el escenario (normal si el país aún no existe).</span>');
 }
 $('#fcountry').oninput = fstate;
@@ -489,7 +490,7 @@ $('#iprev').onclick = async () => {
 $('#iwrite').onclick = async () => {
   if (iconPreviewBody !== JSON.stringify(iconBody())) { $('#iwrite').disabled = true; return; }
   const name = $('#iname').value.trim();
-  if (!/^[A-Za-z0-9_]+$/.test(name)) return note('#inote', 'Escribe el strName (solo letras, números y _).', 'err');
+  if (!name || /[<>&"\\/:*?|]/.test(name)) return note('#inote', 'Escribe el strName (sin < > & " \\ / : * ? |).', 'err');
   const k = ikind(), exists = (I[k].items.find(x => x.name === name) || {}).registered;
   const tbl = k === 'unit' ? 'UnitTemplateIconTable.xml' : 'FactoryOutputIconTable.xml', reg = $('#iregister').checked, res = $('#iresearch').checked;
   if (!confirm(L(`¿Escribir los iconos «${$('#ifile').value}.tga» (4 medidas${res ? ' + investigación' : ''}) en «${scen()}»` +
@@ -497,7 +498,7 @@ $('#iwrite').onclick = async () => {
     `Write the icons «${$('#ifile').value}.tga» (4 sizes${res ? ' + research' : ''}) to «${scen()}»` +
       (reg ? `\nand ${exists ? 'update' : 'add'} the entry «${name}» in ${tbl}?` : '?')))) return;
   try { const r = await api('/api/img/icon/write', Object.assign(iconBody(), {scen:scen(), kind:k, name, register:$('#iregister').checked}));
-    note('#inote', `Escritos ${r.written.length} archivos.\n${(r.notes || []).join('\n')}${r.backup ? '\nCopia en ' + r.backup : ''}`); loadIcons();
+    note('#inote', `Escritos ${r.written.length} archivos.\n${mhNotes(r.notes || [], '\n')}${r.backup ? '\nCopia en ' + r.backup : ''}`); loadIcons();
   } catch (e) { note('#inote', e.message, 'err'); }
 };
 

@@ -63,7 +63,7 @@
       const r = await api('/api/scen/flow_resource', { id: d.id, resource: document.getElementById('frRes').value, amount: document.getElementById('frAmt').value });
       if (r.error) return alert(r.error);
       setDirty(r.detail.dirty); S.obj = r.detail;
-      renderObj(r.detail, { text: (r.notes.join('; ') || 'sin cambios') + '. Falta «Guardar».' });
+      renderObj(r.detail, { text: (mhNotes(r.notes) || 'sin cambios') + '. Falta «Guardar».' });
     };
   };
 })();

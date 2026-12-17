@@ -13,6 +13,7 @@
   #bar .title { font-weight:600; margin-right:8px; }
   #bar a { color:#93c5fd; }
   #bar select { background:#24252a; color:var(--barink); border:1px solid #3a3b42; border-radius:6px; padding:4px 10px; }
+  #scen { max-width:calc(100vw - 24px); }   /* a long scenario name must not make the page wider than a phone screen */
   button, select, input { font:inherit; color:var(--ink); }
   #main { display:grid; grid-template-columns:300px 1fr 340px; gap:10px; padding:10px; height:calc(100% - 44px); }
   @media (max-width: 1100px) { #main { grid-template-columns:1fr; height:auto; } #view { height:60vh; } }
@@ -131,6 +132,7 @@ window.M = M;
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+window.MH_3D = true;   // only reached if three.js loaded (see the check below)
 
 const view = $('#view');
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -178,6 +180,12 @@ $('#vBones').onclick = () => { showBones = !showBones; applyView(); };
 $('#vReset').onclick = frame;
 </script>
 <script>
+// three.js comes from the internet: offline the module above never runs (modules run before DOMContentLoaded), so say so in the 3D view
+addEventListener('DOMContentLoaded', () => { if (window.MH_3D) return; const v = $('#view');
+  v.style.cssText = 'display:flex;align-items:center;justify-content:center;padding:24px;text-align:center';
+  v.textContent = 'No se pudo cargar el visor 3D (three.js, desde unpkg.com). Comprueba tu conexión a internet y recarga la página.'; });
+</script>
+<script>
 async function loadList() {
   M.request = (M.request || 0) + 1;
   M.cur = null; M.info = null; M.tex = null; M.texImg = null; M.pending = null;
@@ -205,7 +213,11 @@ async function open(row) {
   const request = M.request = (M.request || 0) + 1;
   M.cur = row; M.tex = null; M.texImg = null; M.pending = null; renderList(); msg('');
   ['#exGlb', '#exObj', '#imPrev', '#imSave', '#txSave', '#txDown', '#txDownTga'].forEach(s => $(s).disabled = true);
-  if (row.model === 'missing') return msg(`Falta el .nif: ${row.nif}`, true);
+  if (row.model === 'missing' && !row.fallback) return msg(`Falta el .nif: ${row.nif}`, true);
+  if (row.model === 'missing') {   // own .nif deleted: the game's model of this Sprite is the template to import again
+    msg(`Falta el .nif: ${row.nif}. Se muestra el modelo original del juego: impórtalo o guarda una textura para volver a vincularlo.`, true);
+    row = M.cur = { ...row, nif: row.fallback };
+  }
   try {
     const [info, glb] = await Promise.all([api('/api/model/info?path=' + encodeURIComponent(row.nif)),
       fetch('/api/model/glb?path=' + encodeURIComponent(row.nif)).then(async r => {   // an unreadable .nif answers with a JSON error
@@ -219,7 +231,7 @@ async function open(row) {
 }
 function renderInfo() {
   const i = M.info, r = M.cur;
-  $('#sInfo').innerHTML = `<h3>${esc(r.name)}</h3><div class="muted">${esc(r.kind)} · ${esc(r.model_label)}${r.own_tex.length ? ' (' + esc(r.own_tex.join(', ')) + ')' : ''}<br>${esc(i.path)}<br>
+  $('#sInfo').innerHTML = `<h3>${esc(r.name)}</h3><div class="muted"><span>${esc(r.kind)}</span> · <span>${esc(r.model_label)}</span>${r.own_tex.length ? ' (' + esc(r.own_tex.join(', ')) + ')' : ''}<br>${esc(i.path)}<br>
     NIF ${esc(i.version)} · ${i.blocks} bloques · ${i.kf ? 'con animaciones (.kf)' : 'sin .kf'}${i.bones.length ? ' · ' + i.bones.length + ' huesos' : ''}</div>
     <table><tr><th>Forma</th><th>Nodo</th><th>Vért.</th><th>Tri.</th></tr>${i.shapes.map(s => `<tr><td>${esc(s.name)}${s.skinned ? ' 🦴' : ''}${s.hidden ? ' (oculta)' : ''}</td>
     <td>${esc((i.nodes.find(n => n.id === s.parent) || {}).name || '')}</td><td>${s.verts}</td><td>${s.tris}</td></tr>`).join('')}</table>`;
@@ -248,7 +260,7 @@ $('#txFile').onchange = async e => {
 async function saved(r) {
   // the Sprite may now be the scenario's own copy (new DisplayLibraries): r.sprite_id, else the same name
   const cur = r.sprite_id || M.cur.id, nm = M.cur.name; await loadList(); const row = M.rows.find(x => x.id === cur) || M.rows.find(x => x.name === nm); if (row) await open(row);
-  msg(r.notes.join('\n')); $('#lnSave').disabled = !r.dirty.some(x => x.startsWith('SpriteLib'));   // after open(), which clears the message
+  msg(mhNotes(r.notes, '\n')); $('#lnSave').disabled = !r.dirty.some(x => x.startsWith('SpriteLib'));   // after open(), which clears the message
 }
 $('#txSave').onclick = async () => {
   if (blocked('texture')) return;
@@ -282,7 +294,7 @@ $('#imSave').onclick = async () => {
   if (!confirm(`¿Guardar el modelo importado en el escenario «${$('#scen').value}» y vincularlo a «${M.cur.name}»?`)) return;
   try { saved(await api('/api/scen/model_import', imBody({ sprite_id: M.cur.id }))); } catch (e) { msg(e.message, true); }
 };
-$('#lnSave').onclick = async () => { try { const r = await api('/api/scen/model_save_links', { name: $('#scen').value }); msg(r.notes.join('\n')); $('#lnSave').disabled = true; } catch (e) { msg(e.message, true); } };
+$('#lnSave').onclick = async () => { try { const r = await api('/api/scen/model_save_links', { name: $('#scen').value }); msg(mhNotes(r.notes, '\n')); $('#lnSave').disabled = true; } catch (e) { msg(e.message, true); } };
 $('#filter').oninput = renderList; $('#onlyOwn').onchange = renderList;
 (async () => {
   const r = await api('/api/img/scenarios');

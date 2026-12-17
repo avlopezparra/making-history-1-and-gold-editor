@@ -21,7 +21,7 @@ python tools/convert_scenario.py "<scenario folder>" --a mh1|gold --comprobar
 | `--solo-unidades` | merge only `sharedDataUnitTemplates.xml`, `sharedDataUnitTemplateSprites.xml` and the sprite tables (the old Steam guide's way) |
 | `--no-completar-nuevas` | don't complete the target's new research whose prerequisites the country already has |
 | `--mantener-evento-partisanos` | keep MH1's `sharedDataPartisans.xml` registered when going to Gold |
-| `--sin-imagenes` | don't copy images in subfolders (`ui/` flags, portraits); the root ones (Title, Button) are copied |
+| `--sin-imagenes` | don't copy images in subfolders (`ui/` flags, portraits), except those the scenario's own `ui/MediaPack.xml` and `ui/UnitTemplateIconTable.xml` cite (also in the `../../../ui/art/...` form); the root ones (Title, Button) and `ui/art/3D` model textures are always copied |
 | `--regionpack auto\|nuevo\|no` | `auto` (default): port the scenario's pack if the target lacks it, or under «<pack> <Gold/MH1>» if the target's has other regions; `nuevo`: always port under «<pack> <game>» and switch the scenario to it; `no`: leave the map alone |
 | `--comprobar` | only run the load checks of the target game on an already converted scenario (no copy) |
 
@@ -35,6 +35,8 @@ target lacks is copied in; unit upgrades adapted; research: new prerequisites co
 projects the target lacks removed, `bCompletedByDefault` on new prerequisites, productions retired twice get
 `bMayAlreadyBeUnavailable`; Gold-only unit templates replaced going to MH1 (MotorizedInfantry2/3 -> MotorizedInfantry,
 EarlyBombers -> LightBombers, EarlyCruiser -> BattleCruiser, EarlySubmarine -> ElectricDieselSubmarine, Partisans -> Militia);
+objects and properties of Gold-only engine types (e.g. `ActEstablishCountry`, `PlayEventUnitCompleted`,
+`nLandDefenseHitPercent`) removed going to MH1 and listed in the summary (the self-check reports any left as an error);
 MH1 partisan event unregistered going to Gold; `fileMapProperties` follows `strMapName`; empty `strMapViewsName` ->
 `UnifiedMapViews`; sprites used by the MKD tables but missing are copied from the target; `ui/UnitTemplateIconTable.xml` and
 `ui/MediaPack.xml` get the target's missing entries; the known load errors (`load-errors.md`).
@@ -68,7 +70,8 @@ have `nLandDefenseHitPercent` or Gold-only units). An MH1 scenario sitting in Go
 1. The summary shows `comprobación: N de N bien` and no `PROBLEMA` line; rerun `--comprobar` after hand edits.
 2. Open it in the target game's scenario editor: **Validate** → 0 errors (`editor.md`).
 3. The pack: `strMapName` must exist in the target's `Maps`, and the region editor indicator shows «✓ matches the map».
-4. Nation flags/portraits: with images skipped the game uses its own; custom nations need their `ui` art copied.
+4. Nation flags/portraits: with images skipped, those the scenario's own ui tables cite are still copied and the self-check
+   warns about table entries whose image is missing; custom nations need their other `ui` art copied.
 5. Load it in the game (`steam://rungameid/371190` Gold, `6250` MH1) with the game log on (`load-errors.md`).
 
 ## Imports from other games (scenario editor → «⇪ Import from another game…»)

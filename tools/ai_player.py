@@ -100,7 +100,7 @@ class Bot:
         return [int(m.group(2)) for m in REF.finditer(self.con.cmd('dump property %d %s' % (oid, prop)))]
 
     def obj_id(self, value):
-        m = re.match(r'Object: (-?\d+)', value)
+        m = re.match(r'Object: (-?\d+)', value or '')     # None: the property is missing (e.g. an unknown nation)
         return int(m.group(1)) if m else -1
 
     # --- joining ------------------------------------------------------------------------------------------
@@ -267,11 +267,9 @@ class Bot:
     def say(self, chat_oid, text):
         """Appends a line to a chat, as the chat window does (ActAddToChat on the chat's strBigChat). Takes the
         chat's local object id; ActAddPlayerToChat takes its GOID (nGameObject) instead."""
-        # the game's command line drops every non-ASCII key: 'preocupación' would arrive as 'preocupacin'
-        text = unicodedata.normalize('NFKD', text.replace('ñ', 'n').replace('Ñ', 'N'))
-        text = ''.join(ch for ch in text if ord(ch) < 128 and ch != '"')
-        text = ' '.join(text.split())[:400] or '...'      # also turns line breaks into spaces
-        self.con.cmd('action ActAddToChat %d strBigChat "%s"' % (chat_oid, text))
+        text = ascii_chat(text)
+        for part in pieces(text, 400):      # the game cuts longer lines: several chat lines instead
+            self.con.cmd('action ActAddToChat %d strBigChat "%s"' % (chat_oid, part))
 
     BUSY_REPLY = 'El mensaje de %s viene en camino.'      # %s = our own nation
 
@@ -359,11 +357,24 @@ class Bot:
         if 'Unable to parse action type' in out and len(args) % 2 == 0:
             # joined to another host, the CLI only knows the core actions (Console.use_own_namespace); the
             # scenario's own (ActPropose*, ActInc*Size) are built in our player's data and dispatched instead
-            return self.send_action(act, dict(zip(args[::2], args[1::2])))
+            return self.send_action(act, self.cli_values(act, args))
         self.log('sent', {'action': act, 'args': list(args)})
         if 'Usage:' in out or 'Invalid arguments' in out or 'Bad property' in out:
             raise RuntimeError('%s rejected: %s' % (act, out.strip().splitlines()[-2:]))
         return out
+
+    # actions whose command-line parser takes plain values in this order (actionDefs.xml / the UI's CmdCreateAction)
+    CLI_ARGS = {'ActSetTradeRelations': ('strCountry', 'eTradeRelations'), 'ActSetCountryGov': ('strCountry', 'strGovType'),
+                'ActStartResearchProject': ('strCountry', 'strProjectName'), 'ActSetWorkOrder': ('strFactoryOutput', 'nGOID')}
+
+    def cli_values(self, act, args):
+        """cli()'s arguments as {property: value} for send_action: positional ones named, else 'property value' pairs."""
+        names = self.CLI_ARGS.get(act)
+        return dict(zip(names, args) if names and len(args) == len(names) else zip(args[::2], args[1::2]))
+
+    def prop(self, oid, name):
+        """One property's value or None (sp_chat's helpers read with it; SPBot has a lighter one)."""
+        return self.show(oid)[0].get(name)
 
     def _new_child(self, dest, prop, def_name):
         """Creates a default 'def_name' object in dest.prop with the CLI and returns its object id."""
@@ -511,9 +522,11 @@ class Bot:
                 raise RuntimeError('ninguna region que transferir')
             return self.send_action('ActProposeTerritorialTransfer', {'strToCountry': country, 'bDemand': False}, refs)
         act = self.TREATIES[kind]
-        if kind == 'paz':
-            return self.cli(act, 'strToCountry', country, 'nSourceCountryID', self.country_id(),
-                            'nWarID', int(war_id if war_id is not None else -1))
+        if kind == 'paz':      # the real nWarID (the game takes no -1): looked up when not given
+            war_id = self.war_with(country) if war_id in (None, -1, '') else war_id
+            if war_id is None:
+                raise RuntimeError('%s no esta en guerra con %s: no hay paz que proponer' % (self.cfg['country'], country))
+            return self.cli(act, 'strToCountry', country, 'nSourceCountryID', self.country_id(), 'nWarID', int(war_id))
         if kind not in ('comercio', 'ayuda'):
             return self.cli(act, 'strToCountry', country)
         pair = lambda prop, res: [(prop, 'ResourceAmountPair', {'strResource': k, 'nAmount': int(v)})
@@ -541,10 +554,10 @@ class Bot:
         """ActIncDipRelations (what scenario events use; it has no command-line parser), both ways."""
         done = self.__dict__.setdefault('_improved', set())     # cleared when we end the turn
         if country in done:
-            raise RuntimeError('relations with %s were already improved this turn' % country)
+            raise RuntimeError('las relaciones con %s ya cambiaron este turno' % country)
         me, them = self.country_id(), self.country_id(country)
         if me < 0 or them < 0:
-            raise RuntimeError('unknown country %s' % country)
+            raise RuntimeError('no conozco el país %s' % country)
         for a, b in ((me, them), (them, me)):
             self.send_action('ActIncDipRelations', {'nSourceCountryID': a, 'nTargetCountryID': b,
                                                     'nAmount': -self.RELATIONS_STEP if worsen else self.RELATIONS_STEP})
@@ -996,21 +1009,33 @@ class Bot:
     def war_sides(self):
         """(allies, enemies) as nCountryID strings: nations in our alliances and nations at war with us, from
         GameState like briefing() (war sides are a country or a whole alliance)."""
-        me, (_, als, wars) = str(self.country_id()), self._alliances()
-        members, allies = {}, set()
-        for a in als:
-            ids = {self.fixed(m).get('nCountryID') for m in self.refs(a, 'objCurrentMembers')}
-            members[self.show(a)[0].get('nAllianceID')] = ids
-            allies |= ids if me in ids else set()
-        side = lambda ref: (lambda q: members.get(q['nAllianceID'], set()) if 'nAllianceID' in q
-                            else {q.get('nCountryID')})(self.fixed(self.obj_id(ref or '')))
+        me, (members, wars) = str(self.country_id()), self._wars()
+        allies = set().union(*[ids for ids in members.values() if me in ids])
         enemies = set()
-        for w in wars:
-            p = self.fixed(w)
-            att = side(p.get('objAttackerCountry')) | side(p.get('objOffense'))
-            dfn = side(p.get('objDefenderCountry')) | side(p.get('objDefense'))
+        for _, att, dfn in wars:
             enemies |= dfn if me in att else att if me in dfn else set()
         return allies - {me}, enemies
+
+    def _wars(self):
+        """({nAllianceID: member ids}, [(nWarID, attacker side ids, defender side ids)]): nCountryID strings; a
+        war side is a country or a whole alliance."""
+        _, als, wars = self._alliances()
+        members = {self.show(a)[0].get('nAllianceID'): {self.fixed(m).get('nCountryID')
+                                                        for m in self.refs(a, 'objCurrentMembers')} for a in als}
+        side = lambda ref: (lambda q: members.get(q['nAllianceID'], set()) if 'nAllianceID' in q
+                            else {q.get('nCountryID')})(self.fixed(self.obj_id(ref or '')))
+        out = []
+        for w in wars:
+            p = self.fixed(w)
+            out.append((p.get('nWarID'), side(p.get('objAttackerCountry')) | side(p.get('objOffense')),
+                        side(p.get('objDefenderCountry')) | side(p.get('objDefense'))))
+        return members, out
+
+    def war_with(self, country):
+        """nWarID of our war with 'country' (on opposite sides), else None."""
+        me, them = str(self.country_id()), str(self.country_id(country))
+        return next((int(w) for w, att, dfn in self._wars()[1]
+                     if (me in att and them in dfn) or (them in att and me in dfn)), None)
 
     def move_troops(self, target, amount=0, declare_war=False):
         """Local planner for 'send N armies to <region or country>': the target region nearest to our armies by
@@ -1109,13 +1134,16 @@ class Bot:
             lines.append('%s: líder %s; miembros: %s' % (p.get('strDisplayName'), min(leader)[2] if leader else '?',
                                                          ', '.join(members)))
         war_lines, enemies = [], set()
+        # untaken nations (CPU) aren't in all_players: named from the ids read in quiet moments (country_ids_step)
+        ids = {str(v): k for k, v in (getattr(self, '_country_ids', None) or {}).items()}
         for w in wars:
             p = self.fixed(w)
-            side = lambda ref: (lambda q: 'alianza %s' % alliance_names.get(q.get('nAllianceID'), q.get('nAllianceID'))
-                                if 'nAllianceID' in q else names.get(q.get('nCountryID'), 'pais %s' % q.get('nCountryID')))(
+            side = lambda ref, init='': (lambda q: 'alianza %s' % alliance_names.get(q.get('nAllianceID'), q.get('nAllianceID'))
+                                         if 'nAllianceID' in q else names.get(q.get('nCountryID')) or ids.get(q.get('nCountryID'))
+                                         or q.get('strINITCountryName') or p.get(init) or 'pais %s' % q.get('nCountryID'))(
                 self.fixed(self.obj_id(p.get(ref, ''))))
-            att, off, dfn, de = (side('objAttackerCountry'), side('objOffense'), side('objDefenderCountry'),
-                                 side('objDefense'))
+            att, off, dfn, de = (side('objAttackerCountry', 'strINITAttackerCountryName'), side('objOffense'),
+                                 side('objDefenderCountry', 'strINITDefenderCountryName'), side('objDefense'))
             war_lines.append('Guerra %s "%s": %s (%s) contra %s (%s)' % (p.get('nWarID'), p.get('strDisplayName'),
                                                                      att, off, dfn, de))
             mine = {self.cfg['country']} | {'alianza ' + al['name'] for al in self.__dict__.get('alliances', {}).values()
@@ -1302,8 +1330,9 @@ def act(bot, c, chats, order, humans):
     if a.get('country'):
         a['country'] = bot.country_name(a['country'])      # the model may write 'Turquía' for the game's 'Turkey'
     n = c['name']
-    if n == 'say' and 0 <= int(a.get('chat', -1)) < len(order):
-        if a.get('text', '').lstrip().lower().startswith(LLM_BLOCKED):      # player-only commands, never the bot's
+    a['text'] = str(a.get('text') or '')
+    if n == 'say' and 0 <= int(a.get('chat', -1)) < len(order) and a['text'].strip():
+        if a['text'].lstrip().lower().startswith(LLM_BLOCKED):      # player-only commands, never the bot's
             bot.log('ignored_call', c)
             return 'ese comando es solo para los jugadores'
         oid = order[int(a['chat'])]
@@ -1402,8 +1431,50 @@ assert commitments('No declararemos la guerra a Turquía.') == []
 assert commitments('Saludos desde Atenas.') == []
 
 
+def pieces(text, n, most=10):
+    """A chat reply as lines of at most n characters (cut at spaces; line breaks become spaces), at most 'most'
+    (a longer reply ends in ' [...]', so the cut shows)."""
+    import textwrap
+    out = textwrap.wrap(' '.join(text.split()), n, break_on_hyphens=False)
+    if len(out) > most:
+        out = out[:most]
+        out[-1] = out[-1][:max(0, n - 6)].rstrip() + ' [...]'
+    return out or ['...']
+
+
+assert pieces('a b c', 3) == ['a b', 'c'] and pieces('', 5) == ['...'] and all(len(p) <= 9 for p in pieces('x ' * 50, 9))
+assert [len(p) <= 50 and p.endswith(' [...]') for p in pieces('word ' * 300, 50, most=3)] == [False, False, True]
+
+_CYR = dict(zip('абвгдеёжзийклмнопрстуфхцчшщъыьэюяіїєґўαβγδεζηθικλμνξοπρστυφχψω',
+                'a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch - y - e yu ya i yi ye g u '
+                'a b g d e z i th i k l m n x o p r s t y f ch ps o'.split()))
+_CYR.update({'ъ': '', 'ь': '', 'ς': 's'})
+_CYR.update({k.upper(): v.capitalize() for k, v in _CYR.items()})
+CHAT_SIGNS = {'→': '->', '←': '<-', '«': "'", '»': "'", '“': "'", '”': "'", '—': '-', '–': '-', '…': '...'}
+
+
+def ascii_chat(text):
+    """A line for the game's chat in multiplayer: its command line drops every non-ASCII key ('preocupación' would
+    arrive as 'preocupacin'), so accents go, Cyrillic and Greek are transliterated (Russian replies stay readable)
+    and '"' (it closes the command's quoting) is left out. Scripts with no Latin form (Chinese...) can't be shown."""
+    # й/ё are in _CYR as they are; an accented Greek vowel (ά, ΐ) is looked up by its base letter
+    text = ''.join(_CYR[ch] if ch in _CYR else _CYR.get(unicodedata.normalize('NFKD', ch)[:1], CHAT_SIGNS.get(ch, ch))
+                   for ch in str(text or ''))
+    flat = ''.join(ch for ch in unicodedata.normalize('NFKD', text) if ord(ch) < 128 and ch != '"')
+    if text.strip() and not flat.strip():
+        return '(respuesta en una escritura que el chat del juego no puede mostrar)'
+    return flat
+
+
+assert ascii_chat('Привет, мир «hola» ñandú') == "Privet, mir 'hola' nandu"
+assert ascii_chat('Chile→Bolivia "x"') == 'Chile->Bolivia x' and ascii_chat('你好').startswith('(respuesta')
+assert ascii_chat('Щука Ёж объём') == 'Shchuka Ezh obem'
+assert ascii_chat('ά έ ή ί ό ύ ώ ϊ ΐ ΰ Ά Ώ') == 'a e i i o y o i i y A O' and ascii_chat('Αθήνα') == 'Athina'
+
+NO_REPLY = 'No pude responder ahora; repite el mensaje en un momento.'      # a failed answer (not the provider's)
+
 HELP = ('Comandos: /declare war <yo> <pais> | /peace <yo> <pais> <n guerra> | /alliance join <yo> <pais> | '
-        '/alliance leave <yo> |/nonaggression <yo> <pais> | /access <yo> <pais> | /embargo <yo> <pais> | '
+        '/alliance leave <yo> | /nonaggression <yo> <pais> | /access <yo> <pais> | /embargo <yo> <pais> | '
         '/unembargo <yo> <pais> | /relations <yo> <pais> +25|-25 | /trade <yo> <pais> give Oil:50 get Food:50 | '
         '/aid <yo> <pais> Armaments:20 money:5 | /research <yo> <proyecto> | /production <yo> research 30 rest '
         'Armaments | /build <yo> army|air|navy 5 | /government <yo> <regimen> | '
@@ -1412,10 +1483,35 @@ HELP = ('Comandos: /declare war <yo> <pais> | /peace <yo> <pais> <n guerra> | /a
         '/chat @pais [@pais ...] (o /chat pais) | /order <yo> <orden> | /relations improve|reset <pais> <pais> | '
         '/relations set <pais> <pais> <0-1000> | /merge <yo> <pais> | /ideology align <pais que cambia> <pais modelo> | '
         '/status | /yesman on|off | /parlanchin (/chatty) on|off | /advisor military|economy|diplomacy [pregunta] | '
-        '/summit @pais @pais ... | /editor <frase> (solo con /yesman on). '
+        '/summit @pais @pais ... (en multijugador abre un chat con todos ellos) | /editor <frase> (solo con /yesman on). '
         'Nombres de varias palabras con comillas o _ (United_Kingdom).')
 
 
+USAGE = {'declare_war': '/declare war <yo> <pais>', 'peace': '/peace <yo> <pais> [n guerra]',
+         'alliance': '/alliance join <yo> <pais>', 'leave_alliance': '/alliance leave <yo>',
+         'nonaggression': '/nonaggression <yo> <pais>', 'access': '/access <yo> <pais>',
+         'embargo': '/embargo <yo> <pais>', 'unembargo': '/unembargo <yo> <pais>',
+         'relations': '/relations <yo> <pais> +25|-25', 'trade': '/trade <yo> <pais> give Oil:50 get Food:50',
+         'aid': '/aid <yo> <pais> Armaments:20 money:5', 'research': '/research <yo> <proyecto>',
+         'production': '/production <yo> research <0-100> rest <salida>',
+         'build': '/build <yo> army|air|navy <cantidad>', 'government': '/government <yo> <regimen>',
+         'transfer_territory': '/transfer territory <mi region> <pais que la recibe>',
+         'request_territory': '/request territory <su region> <pais dueno>',
+         'troops_move': '/troops move <yo> <region|pais|mar> [n] (a un mar van las flotas)',
+         'ideology': '/ideology align <país que cambia> <país modelo>', 'order': '/order <yo> <orden>'}
+# bare '/declare', '/troops'...: the usage of the command they start
+USAGE.update(declare=USAGE['declare_war'], troops=USAGE['troops_move'], orden=USAGE['order'],
+             transfer=USAGE['transfer_territory'], request=USAGE['request_territory'], leave=USAGE['leave_alliance'])
+
+
+def is_me(bot, word):
+    """True if 'word' names the bot's nation exactly (no close match: 'force' is not France). Without the scenario's
+    nation list (folder not found) any name passes through country_name, as before 4.4."""
+    import sp_chat
+    found = sp_chat.exact_nations(bot, [word]) if bot.nations() else [bot.country_name(word)]
+    return found == [bot.cfg['country']]
+PROPOSALS = ('declare_war', 'peace', 'alliance', 'nonaggression', 'access', 'embargo', 'unembargo', 'relations',
+             'trade', 'aid')
 EVERYONE = re.compile(r'@everyone\b', re.I)      # a chat line that calls every nation (each decides to answer)
 LLM_BLOCKED = ('/yesman', '/order', '/orden', '/chat', '/help', '/ayuda', '/parlanchin', '/chatty', '/advisor',
                '/summit', '/editor')
@@ -1433,30 +1529,53 @@ def chat_command(bot, who, text):
         return None
     cmd, args = words[0][1:].lower(), words[1:]
     me = bot.cfg['country']
-    if cmd == 'help':
+    if cmd in ('help', 'ayuda'):
         return HELP
+    if cmd in ('surrender', 'independence') or (cmd == 'alliance' and args[:1] and args[0].lower() == 'force'):
+        # they move other nations at once (sp_chat's host tools): the multiplayer bot only plays its own nation
+        return '/%s solo existe en SP Chat: en una partida de un jugador o para el anfitrión de una partida alojada con SP Chat.' % (
+            'alliance force' if cmd == 'alliance' else cmd)
     if cmd == 'advisor':      # '/advisor military|economy|diplomacy [question]': from our world picture, no moves
         return advisor(bot, who, args)
     if cmd == 'editor':       # '/editor <phrase>': with /yesman on, the phrase becomes our own commands
         return editor(bot, who, ' '.join(args))
     if cmd == 'chat' or cmd == 'summit':      # '/chat @Colombia @Venezuela': a new chat with us and those nations
         names = [bot.country_name(a.lstrip('@')) for a in args if a.strip('@')]
-        if not names:
-            return 'Uso: /chat @Pais [@Pais ...] (varias palabras con _: @Reino_Unido).'
+        if len(names) < (2 if cmd == 'summit' else 1):      # shortcut: a multiplayer summit is a plain group chat
+            return ('Uso: /summit @Pais @Pais [...] (varias palabras con _: @Reino_Unido).' if cmd == 'summit' else
+                    'Uso: /chat @Pais [@Pais ...] (varias palabras con _: @Reino_Unido).')
         return ('Abrí un chat nuevo con %s.' % ', '.join(names) if bot.open_chat(*names)
                 else 'No pude abrir el chat con %s.' % ', '.join(names))
-    if cmd in ('parlanchin', 'chatty') and args and args[0].lower() in ('on', 'off'):
+    if cmd in ('parlanchin', 'chatty', 'yesman'):
+        if not args or args[0].lower() not in ('on', 'off'):
+            return 'Uso: /%s on|off' % cmd
+        # the single-player host, else allies only; a non-ally can't turn /yesman on and then give orders
+        if who != getattr(bot, 'host', None) and who not in getattr(bot, 'allies', set()) and (
+                cmd == 'yesman' or not getattr(bot, 'yesman', False)):
+            return 'Solo acepto ordenes de mis aliados%s.' % ('' if cmd == 'yesman' else ' (o con /yesman on)')
+    if cmd in ('parlanchin', 'chatty'):
         bot.chatty = args[0].lower() == 'on'
         return ('Modo parlanchin activado: hablare en el chat general cada turno y respondere a todo.'
                 if bot.chatty else 'Modo parlanchin desactivado: en el chat general solo respondo si me mencionan con @.')
-    if cmd == 'yesman' and args and args[0].lower() in ('on', 'off'):
+    if cmd == 'yesman':
         bot.yesman = args[0].lower() == 'on'
         return 'Modo yesman %s.' % ('activado: hare todo lo que me pidan' if bot.yesman else 'desactivado')
     if cmd == 'status':
         al = next((a for a in getattr(bot, 'alliances', {}).values() if me in a['members']), None)
+        enemies = list(getattr(bot, 'enemies', []))
+        need = {e[5:] for e in enemies if re.match(r'pais \d+$', e)}
+        known = lambda: {str(v): k for k, v in {**(getattr(bot, '_ids_partial', None) or {}),
+                                                **(getattr(bot, '_country_ids', None) or {})}.items()}
+        try:      # ids not polled yet: read nations now, only until the ones we need are named
+            while need - set(known()) and bot.country_ids_step(50):
+                pass
+        except Exception as e:
+            bot.log('ids_error', {'error': str(e)[:200]})
+        ids = known()
+        enemies = [re.sub(r'^pais (\d+)$', lambda m: ids.get(m.group(1), m.group(0)), e) for e in enemies]
         return '%s: alianza %s; unidades %s; en guerra con: %s.' % (
             me, '%s (lider %s)' % (al['name'], al['leader']) if al else 'ninguna',
-            getattr(bot, 'unit_count', '?'), ', '.join(getattr(bot, 'enemies', [])) or 'nadie')
+            getattr(bot, 'unit_count', '?'), ', '.join(enemies) or 'nadie')
     if cmd == 'proposals':      # pending treaties with their ids, for /accept and /reject
         ps = bot.proposals()
         return ('Propuestas pendientes: ' + '; '.join('#%s %s de %s a %s' % (p['id'], p['tipo'], p['de'], p['para'])
@@ -1496,10 +1615,15 @@ def chat_command(bot, who, text):
         return ('%s adopta la ideología de %s: %s (antes %s).' % (a, b, sp_chat.GOV_ES.get(gb, gb), sp_chat.GOV_ES.get(ga, ga))
                 if now == gb else 'El juego no aplicó el cambio: %s sigue con %s.' % (a, sp_chat.GOV_ES.get(now, now)))
     if cmd == 'merge':      # '/merge <yo> <pais>': we offer every region of ours to that nation (sp_chat.annex)
-        if len(args) != 2 or bot.country_name(args[0]) != me:
-            return 'Uso: /merge %s <pais al que se une> (solo puedo unir mi propia nación).' % me
         import sp_chat      # without /yesman: relations of at least sp_chat.MERGE_MIN both ways
-        return sp_chat.annex(bot, me, bot.country_name(args[1]), forced=getattr(bot, 'yesman', False))
+        if len(args) != 2 or not is_me(bot, args[0]):
+            return 'Uso: /merge %s <pais al que se une> (solo puedo unir mi propia nación).' % me
+        if not getattr(bot, 'yesman', False) and who not in getattr(bot, 'allies', set()):
+            return 'Solo acepto ordenes de mis aliados (o con /yesman on).'
+        found = sp_chat.exact_nations(bot, [args[1]]) if bot.nations() else [bot.country_name(args[1])]
+        if isinstance(found, str):      # 'No conozco el país «xyz».' (same check as single player /merge)
+            return found
+        return sp_chat.annex(bot, me, found[0], forced=getattr(bot, 'yesman', False))
     if cmd == 'troops' and args and args[0].lower() == 'move':
         cmd, args = 'troops_move', args[1:]
     if cmd == 'alliance' and args and args[0].lower() in ('leave', 'join'):
@@ -1512,16 +1636,42 @@ def chat_command(bot, who, text):
              'unembargo', 'relations', 'trade', 'aid', 'research', 'production', 'build', 'government',
              'transfer_territory', 'request_territory', 'troops_move'}
     if cmd not in known:
-        return 'Comando desconocido. Escribe /help.'
+        return 'Uso: ' + USAGE[cmd].replace('<yo>', me) if cmd in USAGE else 'Comando desconocido. Escribe /help.'
+    usage = 'Uso: ' + USAGE[cmd].replace('<yo>', me)
+    if cmd == 'leave_alliance' and not args:
+        args = [me]
+    if not args:
+        return usage
     if cmd.endswith('_territory'):      # '/transfer territory Falklands Argentina': the region names the owner
         args = [me] + args
-    if not args or bot.country_name(args[0]) != me:
+    if not is_me(bot, args[0]):      # exact names or aliases: a close match ('force' -> 'France') is not us
         return 'Solo puedo actuar como %s: el primer pais del comando debe ser %s.' % (me, me)
     if not getattr(bot, 'yesman', False) and who not in getattr(bot, 'allies', set()):
         return 'Solo acepto ordenes de mis aliados (o con /yesman on).'
     a = args[1:]
-    target = bot.country_name(a[0]) if a else ''
-    res = lambda items: {k: int(v) for k, _, v in (x.partition(':') for x in items) if v.strip().lstrip('-').isdigit()}
+    # only commands about another nation name one ('/government Chile Communist' is not 'Communist China')
+    target = ' '.join(a) if cmd in ('research', 'production', 'build', 'government', 'troops_move') else \
+        bot.country_name(a[0]) if a else ''
+    if (cmd in PROPOSALS and (not target or target == me)) or (cmd == 'research' and not a):   # needs another nation
+        return usage
+    names, unknown = None, []
+    if cmd in ('trade', 'aid'):      # the game's resource names ('metal' -> 'Metals'); unknown ones: nothing sent
+        import sp_chat
+        try:
+            names = sp_chat.resource_names(bot) or None
+        except Exception as e:      # not readable now: sent as written, the game validates
+            bot.log('act_error', {'resource_names': str(e)[:200]})
+
+    def res(items):
+        out = {}
+        for k, _, v in (x.partition(':') for x in items):
+            if v.strip().lstrip('-').isdigit():
+                name = k if names is None or k.lower() == 'money' else sp_chat.resource_name(k, names)
+                if name:
+                    out[name] = out.get(name, 0) + int(v)
+                else:
+                    unknown.append(k)
+        return out
     if cmd == 'declare_war':
         bot.propose('guerra', target)
     elif cmd == 'peace':
@@ -1549,27 +1699,35 @@ def chat_command(bot, who, text):
         low = [x.lower() for x in a]
         give = a[low.index('give') + 1:low.index('get') if 'get' in low else None] if 'give' in low else []
         get = a[low.index('get') + 1:] if 'get' in low else []
-        bot.propose('comercio', target, res(give), res(get))
+        give, get = res(give), res(get)
+        if unknown:
+            return 'Recursos desconocidos: %s (los del juego: %s).' % (', '.join(unknown), ', '.join(names))
+        bot.propose('comercio', target, give, get)
     elif cmd == 'aid':
         goods = res(a[1:])
+        if unknown:
+            return 'Recursos desconocidos: %s (los del juego: %s).' % (', '.join(unknown), ', '.join(names))
         bot.propose('ayuda', target, {k: v for k, v in goods.items() if k.lower() != 'money'}, None,
                     goods.get('money') or goods.get('Money') or 0)
     elif cmd == 'research':
         bot.research(' '.join(a).replace(' ', ''))
-        target = ' '.join(a)
     elif cmd == 'production':
         low = [x.lower() for x in a]
-        pct = int(a[low.index('research') + 1]) if 'research' in low else 0
-        rest = a[low.index('rest') + 1] if 'rest' in low else 'Armaments'
+        i = low.index('research') + 1 if 'research' in low else None
+        j = low.index('rest') + 1 if 'rest' in low else None
+        if (i is not None and (i >= len(a) or not a[i].isdigit() or int(a[i]) > 100)) or (j is not None and j >= len(a)):
+            return usage
+        pct = int(a[i]) if i is not None else 0
+        rest = a[j] if j is not None else 'Armaments'
         return 'Hecho: ' + bot.production(pct, rest if rest in bot.OUTPUTS else 'Armaments')
     elif cmd == 'build':
         branch = {'army': 'ejercito', 'air': 'aviacion', 'navy': 'armada'}.get((a[0] if a else '').lower())
         if not branch:
-            return 'Uso: /build <yo> army|air|navy <cantidad>'
+            return usage
         bot.build_forces(branch, int(a[1]) if len(a) > 1 and a[1].isdigit() else 3)
     elif cmd in ('transfer_territory', 'request_territory'):
         if len(a) < 2:
-            return 'Uso: /%s territory <region> <pais>' % cmd.split('_')[0]
+            return usage
         target = bot.country_name(a[-1])
         region = ' '.join(a[:-1])
         if cmd == 'transfer_territory':
@@ -1590,6 +1748,7 @@ def chat_command(bot, who, text):
         if not gov:
             return 'Regimenes: ' + ', '.join(bot.GOVS)
         bot.set_government(gov)
+        target = gov
     return 'Hecho: %s %s.' % (cmd.replace('_', ' '), target)
 
 
@@ -1676,12 +1835,13 @@ def think(bot, chats, new, humans, events=''):
         view or '(sin chats)', '\n'.join('[chat %d] %s: %s' % (order.index(oid), who, text)
                                          for oid, who, text in new) or '(ninguno)', events)
     bot.log('llm_in', {'prompt': prompt})
-    msgs = [{'role': 'user', 'text': prompt}]
+    msgs, plain = [{'role': 'user', 'text': prompt}], ''
     for _ in range(3 if unlimited else 2):
         bot.maybe_end_turn(humans)            # never let the LLM hold up the turn
         bot.log('progress', {'text': 'Pensando la respuesta (unos segundos)...'})
         r = ai_chat.chat(system, msgs, tools)
         bot.log('llm_out', {'text': r.get('text'), 'calls': r.get('calls'), 'model': r.get('model')})
+        plain = (r.get('text') or '').strip() or plain
         # replies first (people are waiting), then the game actions
         calls = sorted(r.get('calls') or [], key=lambda c: c['name'] not in ('say', 'open_chat'))
         results = []
@@ -1693,9 +1853,9 @@ def think(bot, chats, new, humans, events=''):
                 bot.log('act_error', {'call': c, 'error': res})
             results.append({'id': c.get('id'), 'name': c['name'], 'content': res or 'hecho'})
         # what it said, it does: announced wars / mobilization become actions if the model forgot the tool
-        said = ' '.join((c.get('args') or {}).get('text', '') for c in calls if c['name'] in ('say', 'open_chat'))
-        done = {(c['name'], bot.country_name((c.get('args') or {}).get('country', '')) if c['name'] == 'propose' else '')
-                for c in calls}
+        said = ' '.join(str((c.get('args') or {}).get('text') or '') for c in calls if c['name'] in ('say', 'open_chat'))
+        done = {(c['name'], bot.country_name(str((c.get('args') or {}).get('country') or '')) if c['name'] == 'propose'
+                 else '') for c in calls}
         for name, args in commitments(said):
             key = (name, bot.country_name(args['country']) if name == 'propose' else '')
             if key not in done:
@@ -1713,6 +1873,13 @@ def think(bot, chats, new, humans, events=''):
             msgs.append({'role': 'user', 'text': 'Responde en el chat con say al mensaje nuevo (y actúa si '
                                                  'corresponde, en la misma respuesta).', 'nudged': True})
             continue
+        if msgs[-1].get('nudged') and plain and new[-1][0] in order and not any(
+                c['name'] in ('say', 'open_chat', 'look') for c in calls):
+            try:      # still no say after the nudge: the plain text is the reply (as single player does)
+                act(bot, {'id': 'plain', 'name': 'say', 'args': {'chat': order.index(new[-1][0]), 'text': plain}},
+                    chats, order, humans)
+            except Exception as e:
+                bot.log('act_error', {'call': 'plain_say', 'error': str(e)[:200]})
         if not any(c['name'] == 'look' for c in calls) and not any(
                 str(x['content']).startswith('PREGUNTA') for x in results):      # move_troops: declare war?
             return
@@ -1787,8 +1954,8 @@ def run(bot, steps=None):
             m = re.match(r'\s*/(?:order|orden)\s+(.+)$', text, re.I | re.S)
             if m:      # '/order Italia declara la guerra a Grecia': obeyed only by the bot of the nation named first
                 words = m.group(1).replace('_', ' ').split()
-                import sp_chat      # exact names or Spanish aliases only ('Reino Unido' takes two words)
-                n = next((n for n in (1, 2, 3) if sp_chat.exact_nations(bot, [' '.join(words[:n])]) == [cfg['country']]), 0)
+                # exact names or Spanish aliases only ('Reino Unido' takes two words)
+                n = next((n for n in (1, 2, 3) if is_me(bot, ' '.join(words[:n]))), 0)
                 new.remove((oid, who, text))
                 if n and words[n:]:
                     orders.append((oid, who, 'ORDEN DIRECTA de %s, que cumples ya con tus herramientas (jugada + say): %s'
@@ -1797,8 +1964,9 @@ def run(bot, steps=None):
             if text.strip().startswith('/'):
                 try:
                     reply = chat_command(bot, who, text)
-                except Exception as e:
-                    reply = 'No pude: %s' % str(e)[:150]
+                except Exception as e:      # an AI provider failure: its short note (raw details in the log)
+                    bot.log('act_error', {'command': text, 'error': str(e)[:300]})
+                    reply = getattr(e, 'note', None) or 'No pude: %s' % str(e)[:150]
                 if reply:
                     bot.say(oid, reply)
                     bot.log('command', {'from': who, 'text': text, 'reply': reply})
@@ -1841,12 +2009,15 @@ def run(bot, steps=None):
             answered.update(t['id'] for t in props)
         if new or events:
             bot.log('chat_in', {'lines': [[w, t] for _, w, t in new], 'proposals': props})
-            for oid in dict.fromkeys(o for o, _, t in new if not EVERYONE.search(t)):      # local, instant: nobody waits for the LLM in silence
+            waiting = list(dict.fromkeys(o for o, _, t in new if not EVERYONE.search(t)))
+            for oid in waiting:      # local, instant: nobody waits for the LLM in silence
                 bot.say(oid, (cfg.get('busy_reply') or bot.BUSY_REPLY).replace('%s', cfg['country']))
             try:
                 think(bot, chats, new, humans, events)
             except Exception as e:      # the provider can fail (quota, network): keep playing
                 bot.log('llm_error', {'error': str(e)[:300]})
+                for oid in waiting:      # the promised reply won't come: say so (the details stay in the log)
+                    bot.say(oid, getattr(e, 'note', None) or NO_REPLY)
             seen.update({oid: len(lines) for oid, lines in bot.chats().items()})   # our own replies are not news
         bot.maybe_end_turn(humans)
         if not new and not events and key is not None and getattr(bot, '_country_ids', None) is None:

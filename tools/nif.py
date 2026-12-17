@@ -12,6 +12,10 @@ import xml.etree.ElementTree as ET
 XML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'nif.xml')
 
 
+class UserError(ValueError):
+    """A message for the user about a chosen model file (unsupported variant, missing part), not a parser crash on a broken file."""
+
+
 def ver_int(s):
     p = [int(x) for x in s.split('.')]
     while len(p) < 4:

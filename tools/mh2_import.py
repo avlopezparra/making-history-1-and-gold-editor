@@ -376,6 +376,11 @@ def convert(src, pack, name, template=None, display=None, open_scenario=None, pr
     tick(2, 'Leyendo el escenario de %s' % GAME_NAMES[game])
     data = read(src)
     merged = _merge_dependents(data)
+    # TGW/SWW 'Empty' (no nations) and 'World' (one nation with no land) give nothing to play: a game needs 2 nations with land
+    up = data['dependents'].get
+    if len({up(r['owner'], r['owner']) for r in data['regions'].values() if r and r.get('owner') in data['nations']}) < 2:
+        raise ValueError('el escenario %s de %s no tiene al menos 2 naciones con regiones: no se puede importar como escenario jugable'
+                         % (os.path.basename(src.rstrip('\\/')), GAME_NAMES[game]))
     if game != 'mh2' and pack != TGW_PACK:
         _onto_wmr(data, pm)
     y, mo, d = data['date']
