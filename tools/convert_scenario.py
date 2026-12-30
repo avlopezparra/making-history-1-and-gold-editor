@@ -35,6 +35,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -83,6 +84,8 @@ def write_text(p, t):
 
 # ------------------------------------------------------------------------------------------ tipos del motor
 _ENGINE = {}
+_WORDS = {}
+_NON_WORD_TO_SPACE = bytes(b if re.fullmatch(rb'\w', bytes([b])) else 32 for b in range(256))
 ENGINE_NAME_RE = re.compile(r'<object type="(\w+)"|name="ot\w+" value="(\w+)"|\{Object:Single:(\w+)\}')
 
 
@@ -100,11 +103,17 @@ def engine_only(game):
             # made MH1's Question look known to Gold)
             _ENGINE[g] = b''.join(open(os.path.join(b, f), 'rb').read() for f in sorted(os.listdir(b))
                                   if f.lower().endswith(('.dll', '.exe')) and not f.lower().startswith(THIRD_PARTY)) if os.path.isdir(b) else b''
-    mine, theirs, memo = _ENGINE[game], _ENGINE[other], {}
+        if g not in _WORDS:
+            # each distinct ASCII word run once: a word-only name occurs in the binaries iff it occurs in one of their runs,
+            # and this is ~30x smaller than the binaries to search
+            _WORDS[g] = b'\n'.join(set(_ENGINE[g].translate(_NON_WORD_TO_SPACE).split()))
+    memo = {}
 
     def bad(n):
         if n not in memo:
-            memo[n] = bool(n and theirs) and n.encode() in theirs and n.encode() not in mine
+            b = n.encode()
+            mine, theirs = (_WORDS[game], _WORDS[other]) if re.fullmatch(rb'\w+', b) else (_ENGINE[game], _ENGINE[other])
+            memo[n] = bool(n and _ENGINE[other]) and b in theirs and b not in mine
         return memo[n]
     return bad
 
@@ -609,11 +618,13 @@ def _convert(src_dir, dst_game, out_dir=None, src_game=None, colors=False, infra
         rep['archivos'].append({'archivo': rel, 'accion': 'fusionado', 'estadisticas': dict(stats), 'notas': notes})
         log('fusionado %s %s' % (rel, dict(stats)))
 
-    for f in sorted(scenario_files(out_dir)):
-        if f.endswith('.xml') and os.path.exists(os.path.join(out_dir, f)):
-            n = fix_unit_upgrades(os.path.join(out_dir, f), dst_game)
-            if n:
-                rep['notas'].append('mejoras de unidad (UnitUpgrade): %d nLandHitBonusPct adaptados a %s en %s' % (n, gamepaths.GAMES[dst_game]['short'], f))
+    xmls = [f for f in sorted(scenario_files(out_dir)) if f.endswith('.xml') and os.path.exists(os.path.join(out_dir, f))]
+    # in threads: the first open of each freshly copied file waits on the antivirus scan (~30 ms each, 741 files in TMW)
+    with ThreadPoolExecutor(16) as ex:
+        counts = list(ex.map(lambda f: fix_unit_upgrades(os.path.join(out_dir, f), dst_game), xmls))
+    for f, n in zip(xmls, counts):
+        if n:
+            rep['notas'].append('mejoras de unidad (UnitUpgrade): %d nLandHitBonusPct adaptados a %s en %s' % (n, gamepaths.GAMES[dst_game]['short'], f))
     for p, base, theirs in merged:
         gone = strip_unknown_props(p, base, theirs)
         if gone:

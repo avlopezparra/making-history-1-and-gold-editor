@@ -1,4 +1,4 @@
-# Making History 1 & Gold Editor 4.4
+# Making History 1 & Gold Editor 4.5
 
 <img width="1672" height="941" alt="297d7030-6196-423d-8a65-2a72f5bccb2a copia" src="https://github.com/user-attachments/assets/64a68a15-553d-413e-b5d8-0cd624c27aed" />
 
@@ -25,7 +25,7 @@ It is recomendable to also use this editor with a Code AI LLM such as Claude Cod
 - **Report bugs:** alopezcl@protonmail.com (or open an issue)
 - **Donations:** [Paypal](https://www.paypal.com/paypalme/alopcl)
 
-Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.4**.
+Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.5**.
 
 ## What it does
 - **Region editor**: move nodes, draw, cut, merge, create, rename and delete regions; topology-safe shape changes; installs the
@@ -38,7 +38,7 @@ Made by Alejandro Víctor López Parra (@avlopezparra), 2026. **Version 4.4**.
   For AI coding agents (Claude Code, Codex...): [AGENTS.md](AGENTS.md).
 
 ## Use the program (nothing to install)
-Download **MHEditor.<version>.zip** (e.g. MHEditor.4.4.zip) from [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/), unzip it and run
+Download **MHEditor.<version>.zip** (e.g. MHEditor.4.5.zip) from [Releases](https://github.com/avlopezparra/making-history-1-and-gold-editor/releases/), unzip it and run
 `MHEditor.exe` (Windows 10/11 64-bit; uses WebView2, already included in Windows 11).
 **How to use it:** [USER_GUIDE.md](USER_GUIDE.md) (English) · [GUIA_DE_USO.md](GUIA_DE_USO.md) (español), also inside the zip.
 The zip also contains **`LLM_GUIDE\`**: step-by-step Markdown instructions that an AI assistant (Claude Code, Codex, ChatGPT…)

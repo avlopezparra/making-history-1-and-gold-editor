@@ -89,7 +89,7 @@ def _fit(px, e0, e1):
     dv = p0 - p1
     t = np.einsum('nki,ni->nk', px - p1[:, None], dv) / np.maximum((dv * dv).sum(1), 1e-9)[:, None]
     idx = _PROJ_CODE[np.clip(np.rint(3 * t), 0, 3).astype(np.intp)]
-    q = np.take_along_axis(pal, idx[..., None], 1)
+    q = pal[np.arange(len(pal))[:, None], idx]           # same gather as take_along_axis, about twice as fast
     return c0, c1, idx, ((px - q) ** 2).sum((1, 2))
 
 
@@ -131,8 +131,10 @@ def _alpha_blocks(al):
     a0, a1 = np.rint(al.max(1)), np.rint(al.min(1))
     wt = np.array([7, 0, 6, 5, 4, 3, 2, 1]) / 7          # weight of a0 for codes 0..7
     lv = wt[None] * a0[:, None] + (1 - wt[None]) * a1[:, None]
-    idx = np.abs(al[:, :, None] - lv[:, None]).argmin(-1)
-    idx = np.where((a0 == a1)[:, None], 0, idx)
+    idx = np.zeros(al.shape, np.intp)                    # flat blocks (a0 == a1) use code 0: only the others are searched
+    m = a0 != a1
+    if m.any():
+        idx[m] = np.abs(al[m][:, :, None] - lv[m][:, None]).argmin(-1)
     bits = (idx.astype(np.uint64) << (3 * np.arange(16, dtype=np.uint64))).sum(1, dtype=np.uint64)
     return a0.astype(np.uint8), a1.astype(np.uint8), bits
 
@@ -161,11 +163,20 @@ def splice(orig_bytes, new_img, old_img, size):
     nb = size // 4
     out = bytearray(orig_bytes)
     changed = []
-    for by in range(nb):
-        for bx in range(nb):
-            box = (bx * 4, by * 4, bx * 4 + 4, by * 4 + 4)
-            if new_img.crop(box).tobytes() != old_img.crop(box).tobytes():
-                changed.append((bx, by))
+    side = nb * 4
+    if (new_img.mode == old_img.mode and new_img.mode in ('RGBA', 'RGB', 'L')
+            and min(new_img.size + old_img.size) >= side):
+        # same block-by-block comparison as the loop below, vectorized (bytes of these modes == array bytes)
+        a = np.asarray(new_img)[:side, :side].reshape(nb, 4, nb, -1)
+        b = np.asarray(old_img)[:side, :side].reshape(nb, 4, nb, -1)
+        diff = (a != b).any(axis=(1, 3))
+        changed = [(int(bx), int(by)) for by, bx in zip(*np.nonzero(diff))]
+    else:
+        for by in range(nb):
+            for bx in range(nb):
+                box = (bx * 4, by * 4, bx * 4 + 4, by * 4 + 4)
+                if new_img.crop(box).tobytes() != old_img.crop(box).tobytes():
+                    changed.append((bx, by))
     if not changed:
         return bytes(out), 0
     x0 = min(c[0] for c in changed); x1 = max(c[0] for c in changed) + 1
